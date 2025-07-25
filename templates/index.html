@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice Assistant</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <div class="logo">
+                <i class="fas fa-microphone-alt"></i>
+                <h1>Voice Assistant</h1>
+            </div>
+            <div class="connection-status" id="connectionStatus">
+                <span class="status-indicator disconnected" id="statusIndicator"></span>
+                <span id="statusText">Disconnected</span>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <!-- Audio Visualization -->
+            <div class="audio-visualization">
+                <canvas id="audioCanvas" width="400" height="100"></canvas>
+                <div class="volume-meter">
+                    <div class="volume-bar" id="volumeBar"></div>
+                </div>
+            </div>
+
+            <!-- Recording Controls -->
+            <div class="recording-controls">
+                <button id="recordButton" class="record-button" disabled>
+                    <i class="fas fa-microphone"></i>
+                    <span class="button-text">Hold to Talk</span>
+                </button>
+                
+                <div class="recording-mode">
+                    <label>
+                        <input type="radio" name="recordingMode" value="push-to-talk" checked>
+                        Push to Talk
+                    </label>
+                    <label>
+                        <input type="radio" name="recordingMode" value="voice-activation">
+                        Voice Activation
+                    </label>
+                </div>
+            </div>
+
+            <!-- Status Display -->
+            <div class="status-display">
+                <div class="processing-status" id="processingStatus">
+                    <i class="fas fa-circle-notch fa-spin" style="display: none;"></i>
+                    <span id="statusMessage">Ready to listen</span>
+                </div>
+            </div>
+
+            <!-- Conversation Display -->
+            <div class="conversation-container">
+                <div class="conversation-header">
+                    <h2>Conversation</h2>
+                    <button id="clearButton" class="clear-button">
+                        <i class="fas fa-trash"></i>
+                        Clear
+                    </button>
+                </div>
+                
+                <div class="conversation-history" id="conversationHistory">
+                    <!-- Conversation messages will be added here -->
+                </div>
+                
+                <!-- Current Interaction -->
+                <div class="current-interaction">
+                    <div class="transcription" id="currentTranscription">
+                        <!-- Live transcription will appear here -->
+                    </div>
+                    <div class="assistant-response" id="currentResponse">
+                        <!-- Assistant response will appear here -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- Audio Playback -->
+            <audio id="audioPlayer" preload="auto"></audio>
+
+            <!-- Settings Panel -->
+            <div class="settings-panel" id="settingsPanel">
+                <div class="settings-header">
+                    <h3>Settings</h3>
+                    <button id="settingsClose">
+                        <i class="fas fa-times"></i>
+                    </button>
+                </div>
+                
+                <div class="settings-content">
+                    <div class="setting-group">
+                        <label for="voiceSelect">Voice:</label>
+                        <select id="voiceSelect">
+                            <option value="alloy">Alloy</option>
+                            <option value="echo">Echo</option>
+                            <option value="fable">Fable</option>
+                            <option value="onyx">Onyx</option>
+                            <option value="nova">Nova</option>
+                            <option value="shimmer">Shimmer</option>
+                        </select>
+                    </div>
+                    
+                    <div class="setting-group">
+                        <label for="languageSelect">Language:</label>
+                        <select id="languageSelect">
+                            <option value="en">English</option>
+                            <option value="es">Spanish</option>
+                            <option value="fr">French</option>
+                            <option value="de">German</option>
+                            <option value="it">Italian</option>
+                            <option value="pt">Portuguese</option>
+                            <option value="ja">Japanese</option>
+                            <option value="ko">Korean</option>
+                            <option value="zh">Chinese</option>
+                        </select>
+                    </div>
+                    
+                    <div class="setting-group">
+                        <label for="volumeSlider">Volume:</label>
+                        <input type="range" id="volumeSlider" min="0" max="100" value="80">
+                        <span id="volumeValue">80%</span>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <!-- Footer -->
+        <footer class="footer">
+            <div class="footer-controls">
+                <button id="settingsButton" class="footer-button">
+                    <i class="fas fa-cog"></i>
+                    Settings
+                </button>
+                
+                <button id="helpButton" class="footer-button">
+                    <i class="fas fa-question-circle"></i>
+                    Help
+                </button>
+            </div>
+            
+            <div class="footer-info">
+                <span>Session: <span id="sessionId">--</span></span>
+                <span>Status: <span id="systemStatus">Initializing</span></span>
+            </div>
+        </footer>
+    </div>
+
+    <!-- Error Modal -->
+    <div id="errorModal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>Error</h3>
+                <button class="modal-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p id="errorMessage">An error occurred</p>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-button" onclick="closeErrorModal()">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Help Modal -->
+    <div id="helpModal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>How to Use</h3>
+                <button class="modal-close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="help-content">
+                    <h4>Push to Talk Mode:</h4>
+                    <p>Hold the microphone button while speaking, release when done.</p>
+                    
+                    <h4>Voice Activation Mode:</h4>
+                    <p>Click once to start listening. The system will automatically detect when you stop speaking.</p>
+                    
+                    <h4>Features:</h4>
+                    <ul>
+                        <li>Real-time audio visualization</li>
+                        <li>Conversation history</li>
+                        <li>Multiple voice options</li>
+                        <li>Multi-language support</li>
+                    </ul>
+                    
+                    <h4>Tips:</h4>
+                    <ul>
+                        <li>Speak clearly and at normal volume</li>
+                        <li>Ensure good microphone access</li>
+                        <li>Check your internet connection</li>
+                    </ul>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="modal-button" onclick="closeHelpModal()">Got it</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Scripts -->
+    <script src="{{ url_for('static', filename='js/socket.io.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/voice_client.js') }}"></script>
+</body>
+</html>
