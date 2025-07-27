@@ -67,6 +67,14 @@ def config_status():
     
     return jsonify(config_items)
 
+@main_bp.route('/test/websocket')
+def test_websocket():
+    """WebSocket ping/pong test page (development only)."""
+    if not current_app.debug:
+        return jsonify({'error': 'Test page not available in production'}), 403
+    
+    return render_template('test_websocket.html')
+
 @main_bp.errorhandler(404)
 def not_found(error):
     """Handle 404 errors."""

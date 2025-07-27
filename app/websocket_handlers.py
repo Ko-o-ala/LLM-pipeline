@@ -502,6 +502,125 @@ def handle_clear_conversation() -> None:
         logger.error(f"Error clearing conversation: {str(e)}")
         emit('error', {'error': str(e)})
 
+@socketio.on('text_input')
+def handle_text_input(data: Dict[str, Any]) -> None:
+    """Handle direct text input from client (bypassing STT).
+    
+    Allows clients to send text directly to the LLM without
+    going through speech-to-text. Useful for testing or when
+    audio input is not available.
+    
+    Args:
+        data: Dictionary containing:
+            - text: The input text to process
+            - requestId: Optional request identifier
+    
+    Emits:
+        transcription: Echo of the input text
+        assistant_response: LLM response
+        audio_response: TTS audio if enabled
+        error: Error message if processing fails
+    """
+    session_id: str = request.sid
+    
+    try:
+        text_input: str = data.get('text', '').strip()
+        request_id: Optional[str] = data.get('requestId', None)
+        
+        if not text_input:
+            emit('error', {'error': 'No text provided'})
+            return
+            
+        logger.info(f"[{session_id}] Received text input: {text_input[:100]}...")
+        
+        # Get session
+        session = session_manager.get_session(session_id)
+        if not session:
+            logger.error(f"[{session_id}] Session not found")
+            emit('error', {'error': 'Session not found'})
+            return
+        
+        # Emit transcription event to mirror audio flow
+        emit('transcription', {
+            'text': text_input,
+            'timestamp': str(int(time.time() * 1000)),
+            'source': 'text_input'
+        })
+        
+        # Update state
+        emit('state_change', {
+            'state': 'processing_llm',
+            'ready_for_input': False,
+            'message': 'Processing with language model...'
+        })
+        
+        # Process through voice pipeline (skipping STT)
+        conversation_history = session.get('conversation_history', [])
+        
+        # Call LLM service directly
+        from .llm_service import LLMService
+        from .speech_service import SpeechService
+        
+        llm_service = LLMService()
+        speech_service = SpeechService()
+        
+        try:
+            # Get LLM response
+            llm_response = llm_service.generate_response(text_input, conversation_history)
+            
+            # Update conversation history
+            conversation_history.append({"role": "user", "content": text_input})
+            conversation_history.append({"role": "assistant", "content": llm_response})
+            session['conversation_history'] = conversation_history
+            session_manager.update_session(session_id, session)
+            
+            # Emit LLM response
+            emit('assistant_response', {
+                'text': llm_response,
+                'timestamp': str(int(time.time() * 1000))
+            })
+            
+            # Update state for TTS
+            emit('state_change', {
+                'state': 'processing_tts',
+                'ready_for_input': False,
+                'message': 'Converting text to speech...'
+            })
+            
+            # Generate TTS
+            audio_data = speech_service.text_to_speech(llm_response)
+            
+            if audio_data:
+                # Convert to base64 for transmission
+                audio_base64 = base64.b64encode(audio_data).decode('utf-8')
+                
+                emit('audio_response', {
+                    'audio': audio_base64,
+                    'format': 'mp3',
+                    'chunk_size': len(audio_data),
+                    'timestamp': int(time.time() * 1000)
+                })
+            
+            # Mark as complete
+            emit('state_change', {
+                'state': 'pending',
+                'ready_for_input': True,
+                'message': 'Ready for new input'
+            })
+            
+        except Exception as e:
+            logger.exception(f"[{session_id}] Error in text processing pipeline: {str(e)}")
+            emit('processing_error', {
+                'error': str(e),
+                'state': 'error',
+                'ready_for_input': True,
+                'timestamp': int(time.time() * 1000)
+            })
+            
+    except Exception as e:
+        logger.exception(f"[{session_id}] Error handling text input: {str(e)}")
+        emit('error', {'error': str(e)})
+
 @socketio.on('ping')
 def handle_ping() -> None:
     """Handle ping request for keeping WebSocket connection alive.
@@ -511,9 +630,12 @@ def handle_ping() -> None:
     that may have periods of inactivity.
     
     Emits:
-        pong: Response with session ID as timestamp
+        pong: Response with current timestamp
     """
-    emit('pong', {'timestamp': request.sid})
+    session_id = request.sid
+    timestamp = int(time.time() * 1000)
+    logger.debug(f"[{session_id}] Received ping, sending pong with timestamp: {timestamp}")
+    emit('pong', {'timestamp': timestamp})
 
 @socketio.on('restore_session')
 def handle_restore_session(data: Dict[str, Any]) -> None:

@@ -162,3 +162,7 @@ node_modules/
 
 # Static files cache
 templates/.webassets-cache/
+
+# claude
+CLAUDE.md
+.claude/
