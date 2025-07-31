@@ -69,8 +69,8 @@ class LLMService:
         Attempts to initialize AWS Bedrock clients using credentials from
         Flask configuration or environment variables.
         """
-        self.bedrock_client: Optional[Any] = None
-        self.bedrock_runtime: Optional[Any] = None
+        self.bedrock_client: Optional[boto3.session.Session.client] = None
+        self.bedrock_runtime: Optional[boto3.session.Session.client] = None
         self._init_bedrock()
     
     def _init_bedrock(self) -> None:
@@ -114,17 +114,13 @@ class LLMService:
                 # Create Bedrock runtime client
                 self.bedrock_runtime = boto3.client(
                     service_name='bedrock-runtime',
-                    region_name=llm_aws_region,
-                    aws_access_key_id=aws_access_key,
-                    aws_secret_access_key=aws_secret_key
+                    region_name=llm_aws_region
                 )
                 
                 # Create Bedrock client for model info
                 self.bedrock_client = boto3.client(
                     service_name='bedrock',
-                    region_name=llm_aws_region,
-                    aws_access_key_id=aws_access_key,
-                    aws_secret_access_key=aws_secret_key
+                    region_name=llm_aws_region
                 )
                 
                 logger.info(f"AWS Bedrock client initialized for region: {llm_aws_region}")
@@ -199,7 +195,7 @@ class LLMService:
                 "system": system_prompt,
                 "messages": messages
             }
-            
+
             # Make synchronous request
             response = self.bedrock_runtime.invoke_model(
                 modelId=model_id,
@@ -217,7 +213,7 @@ class LLMService:
                 logger.info(f"Generated response: {response_text[:50]}...")
                 return response_text
             else:
-                logger.error("No content in response")
+                logger.error(f"No content in response, response body: {response_body}")
                 return None
                 
         except ClientError as e:

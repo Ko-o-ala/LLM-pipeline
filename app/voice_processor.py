@@ -160,9 +160,14 @@ class VoiceProcessor:
             ValueError: If any stage fails to produce output
             Exception: Any other processing errors
         """
+        session = None  # Initialize session variable for error handling
         try:
             # Track this session as actively processing
             self.active_sessions.add(session_id)
+            
+            # Get session for state tracking if available
+            if self.session_manager:
+                session = self.session_manager.get_session(session_id)
             
             # Step 1: Speech-to-Text Processing
             logger.info(f"Starting STT for session {session_id}")
@@ -218,9 +223,33 @@ class VoiceProcessor:
             # Log detailed error for debugging
             logger.error(f"Error in voice processing pipeline for session {session_id}: {str(e)}", exc_info=True)
             
-            # Trigger error callback for client notification
+            # Determine error type and stage
+            error_details = {
+                'message': str(e),
+                'type': 'pipeline_error',
+                'stage': 'unknown'
+            }
+            
+            # Identify which stage failed based on session state
+            if session and session.get('processing_state') == 'processing_stt':
+                error_details['stage'] = 'stt'
+                error_details['type'] = 'transcription_error'
+            elif session and session.get('processing_state') == 'transcription_complete':
+                error_details['stage'] = 'llm'
+                error_details['type'] = 'llm_error'
+            elif session and session.get('processing_state') == 'llm_complete':
+                error_details['stage'] = 'tts'
+                error_details['type'] = 'tts_error'
+            
+            # Check for specific error types
+            if 'openai' in str(e).lower() or 'whisper' in str(e).lower():
+                error_details['service'] = 'openai'
+            elif 'bedrock' in str(e).lower() or 'claude' in str(e).lower():
+                error_details['service'] = 'bedrock'
+            
+            # Trigger error callback with detailed information
             if self.on_error:
-                self.on_error(session_id, str(e))
+                self.on_error(session_id, error_details)
         
         finally:
             # Always clean up session from active set
@@ -254,9 +283,14 @@ class VoiceProcessor:
             This method is provided for future migration away from eventlet
             to a proper async framework like asyncio.
         """
+        session = None  # Initialize session variable for error handling
         try:
             # Track session as actively processing
             self.active_sessions.add(session_id)
+            
+            # Get session for state tracking if available
+            if self.session_manager:
+                session = self.session_manager.get_session(session_id)
             
             # Step 1: Speech-to-Text
             logger.info(f"Starting STT for session {session_id}")
@@ -326,9 +360,33 @@ class VoiceProcessor:
             # Log detailed error for debugging
             logger.error(f"Error in voice processing pipeline for session {session_id}: {str(e)}", exc_info=True)
             
-            # Trigger error callback for client notification
+            # Determine error type and stage
+            error_details = {
+                'message': str(e),
+                'type': 'pipeline_error',
+                'stage': 'unknown'
+            }
+            
+            # Identify which stage failed based on session state
+            if session and session.get('processing_state') == 'processing_stt':
+                error_details['stage'] = 'stt'
+                error_details['type'] = 'transcription_error'
+            elif session and session.get('processing_state') == 'transcription_complete':
+                error_details['stage'] = 'llm'
+                error_details['type'] = 'llm_error'
+            elif session and session.get('processing_state') == 'llm_complete':
+                error_details['stage'] = 'tts'
+                error_details['type'] = 'tts_error'
+            
+            # Check for specific error types
+            if 'openai' in str(e).lower() or 'whisper' in str(e).lower():
+                error_details['service'] = 'openai'
+            elif 'bedrock' in str(e).lower() or 'claude' in str(e).lower():
+                error_details['service'] = 'bedrock'
+            
+            # Trigger error callback with detailed information
             if self.on_error:
-                self.on_error(session_id, str(e))
+                self.on_error(session_id, error_details)
         
         finally:
             # Always clean up session from active set
@@ -410,8 +468,13 @@ class VoiceProcessor:
             
         except Exception as e:
             logger.error(f"Error processing text input: {str(e)}")
+            error_details = {
+                'message': str(e),
+                'type': 'text_processing_error',
+                'stage': 'text_input'
+            }
             if self.on_error:
-                self.on_error(session_id, str(e))
+                self.on_error(session_id, error_details)
         
         finally:
             self.active_sessions.discard(session_id)

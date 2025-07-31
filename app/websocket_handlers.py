@@ -566,7 +566,10 @@ def handle_text_input(data: Dict[str, Any]) -> None:
         
         try:
             # Get LLM response
-            llm_response = llm_service.generate_response(text_input, conversation_history)
+            llm_response = llm_service.generate_response_sync(text_input, conversation_history)
+            
+            if not llm_response:
+                raise ValueError("Failed to generate LLM response")
             
             # Update conversation history
             conversation_history.append({"role": "user", "content": text_input})
@@ -588,7 +591,7 @@ def handle_text_input(data: Dict[str, Any]) -> None:
             })
             
             # Generate TTS
-            audio_data = speech_service.text_to_speech(llm_response)
+            audio_data = speech_service.text_to_speech_sync(llm_response)
             
             if audio_data:
                 # Convert to base64 for transmission
@@ -610,8 +613,25 @@ def handle_text_input(data: Dict[str, Any]) -> None:
             
         except Exception as e:
             logger.exception(f"[{session_id}] Error in text processing pipeline: {str(e)}")
+            
+            # Determine error type
+            error_details = {
+                'message': str(e),
+                'type': 'text_processing_error',
+                'stage': 'unknown'
+            }
+            
+            # Try to identify the stage
+            if 'llm' in str(e).lower() or 'bedrock' in str(e).lower():
+                error_details['stage'] = 'llm'
+                error_details['type'] = 'llm_error'
+            elif 'tts' in str(e).lower() or 'speech' in str(e).lower():
+                error_details['stage'] = 'tts'
+                error_details['type'] = 'tts_error'
+            
             emit('processing_error', {
                 'error': str(e),
+                'error_details': error_details,
                 'state': 'error',
                 'ready_for_input': True,
                 'timestamp': int(time.time() * 1000)
@@ -816,7 +836,7 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
         except:
             pass
 
-def on_processing_error(session_id: str, error: Exception) -> None:
+def on_processing_error(session_id: str, error_info: Any) -> None:
     """Handle errors in the voice processing pipeline.
     
     Called by VoiceProcessor when any step in the pipeline fails.
@@ -825,22 +845,54 @@ def on_processing_error(session_id: str, error: Exception) -> None:
     
     Args:
         session_id: Unique session identifier
-        error: The exception that occurred
+        error_info: Either error string or detailed error dictionary
     
     Emits:
         processing_error: Detailed error information
         state_change: Reset to 'pending' state for recovery
     """
+    # Handle both string and dict error formats
+    if isinstance(error_info, dict):
+        error_message = error_info.get('message', 'Unknown error')
+        error_type = error_info.get('type', 'pipeline_error')
+        error_stage = error_info.get('stage', 'unknown')
+        error_service = error_info.get('service', None)
+    else:
+        error_message = str(error_info)
+        error_type = 'pipeline_error'
+        error_stage = 'unknown'
+        error_service = None
+    
     # Get session and update state
     session: Optional[Dict[str, Any]] = session_manager.get_session(session_id)
     if session:
         session['processing_state'] = 'error'
-        session['last_error'] = str(error)
+        session['last_error'] = error_message
+        session['last_error_type'] = error_type
+        session['last_error_stage'] = error_stage
         session_manager.update_session(session_id, session)
+    
+    # Log detailed error information
+    logger.error(f"Pipeline error for session {session_id} - Type: {error_type}, Stage: {error_stage}, Service: {error_service}, Message: {error_message}")
+    
+    # Create user-friendly error message based on error type
+    user_message = error_message
+    if error_type == 'transcription_error':
+        user_message = f"Failed to transcribe audio: {error_message}"
+    elif error_type == 'llm_error':
+        user_message = f"Failed to generate response: {error_message}"
+    elif error_type == 'tts_error':
+        user_message = f"Failed to convert text to speech: {error_message}"
     
     # Send detailed error state to client
     socketio.emit('processing_error', {
-        'error': str(error),
+        'error': user_message,
+        'error_details': {
+            'type': error_type,
+            'stage': error_stage,
+            'service': error_service,
+            'original_message': error_message
+        },
         'state': 'error',
         'ready_for_input': True,  # Client can send new input
         'timestamp': int(time.time() * 1000)

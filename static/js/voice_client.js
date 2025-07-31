@@ -32,7 +32,7 @@ class VoiceClient {
         this.maxAudioUrls = 50; // Limit audio URLs to prevent memory leaks
         
         // Debug tracking
-        this.debugMode = false;
+        this.debugMode = true; // Enable debug mode for troubleshooting
         this.packetSequence = 0;
         this.totalBytesSent = 0;
         this.packetStats = [];
@@ -78,6 +78,9 @@ class VoiceClient {
         
         // Enable audio playback on first user interaction
         this.setupAudioPlaybackUnlock();
+        
+        // Start diagnostic monitoring
+        this.startDiagnostics();
     }
 
     setupEventListeners() {
@@ -243,7 +246,9 @@ class VoiceClient {
             reconnectionAttempts: this.maxReconnectAttempts,
             reconnectionDelay: this.baseReconnectDelay,
             reconnectionDelayMax: this.maxReconnectDelay,
-            timeout: 10000
+            timeout: 10000,
+            transports: ['websocket'], // Force WebSocket only to avoid polling
+            upgrade: false // Don't upgrade from polling
         };
         
         if (this.persistentSessionId) {
@@ -253,11 +258,66 @@ class VoiceClient {
         
         this.socket = io(socketOptions);
         
+        // Add catch-all event listener FIRST before any other listeners
+        this.socket.onAny((eventName, ...args) => {
+            console.log(`[CATCH-ALL] Received event: ${eventName}`, args);
+            this.log(`CATCH-ALL EVENT: ${eventName} with ${args.length} args`);
+        });
+        
+        // Monitor the underlying engine for older Socket.IO versions
+        if (this.socket.onevent) {
+            const originalOnevent = this.socket.onevent;
+            this.socket.onevent = function(packet) {
+                console.log('[ONEVENT] Incoming packet:', packet);
+                originalOnevent.call(this, packet);
+            };
+        }
+        
         this.socket.on('connect', () => {
             this.isConnected = true;
             this.reconnectAttempts = 0; // Reset on successful connection
             this.updateConnectionStatus(true);
             this.updateStatus('Connected');
+            
+            // Log transport information
+            console.log('Socket.IO transport:', this.socket.io.engine.transport.name);
+            console.log('Socket ID:', this.socket.id);
+            console.log('Socket connected:', this.socket.connected);
+            
+            // Monitor transport upgrades
+            this.socket.io.on('upgrade', (transport) => {
+                console.log('Transport upgraded to:', transport.name);
+            });
+            
+            // Monitor the underlying engine packets
+            if (this.socket.io.engine) {
+                this.socket.io.engine.on('packet', (packet) => {
+                    console.log('[ENGINE] Packet received:', packet.type, packet.data?.slice ? packet.data.slice(0, 50) : packet.data);
+                });
+                
+                this.socket.io.engine.on('packetCreate', (packet) => {
+                    console.log('[ENGINE] Packet sent:', packet.type);
+                });
+                
+                // Monitor WebSocket directly if using websocket transport
+                if (this.socket.io.engine.transport && this.socket.io.engine.transport.ws) {
+                    const ws = this.socket.io.engine.transport.ws;
+                    console.log('WebSocket readyState:', ws.readyState);
+                    console.log('WebSocket bufferedAmount:', ws.bufferedAmount);
+                    
+                    ws.addEventListener('message', (event) => {
+                        console.log('[RAW WS] Message received:', event.data.slice(0, 100));
+                    });
+                    
+                    ws.addEventListener('close', (event) => {
+                        console.log('[RAW WS] Connection closed:', event.code, event.reason);
+                    });
+                    
+                    ws.addEventListener('error', (event) => {
+                        console.log('[RAW WS] Error:', event);
+                    });
+                }
+            }
             
             // If we had a previous session, request to restore it
             if (this.persistentSessionId && this.persistentSessionId !== this.sessionId) {
@@ -390,8 +450,44 @@ class VoiceClient {
             // Log all server input comprehensively
             this.logServerInput('processing_error', data);
             
+            // Handle enhanced error information
+            const errorDetails = data.error_details || {};
+            const errorType = errorDetails.type || 'unknown';
+            const errorStage = errorDetails.stage || 'unknown';
+            const errorService = errorDetails.service || null;
+            
+            // Log detailed error information
+            this.log(`Processing error - Type: ${errorType}, Stage: ${errorStage}, Service: ${errorService}`);
+            
+            // Show user-friendly error message
             this.showError(data.error);
-            this.updateStatus('Error occurred');
+            
+            // Update status based on error type
+            let statusMessage = 'Error occurred';
+            if (errorType === 'transcription_error') {
+                statusMessage = 'Failed to understand audio';
+            } else if (errorType === 'llm_error') {
+                statusMessage = 'Failed to generate response';
+            } else if (errorType === 'tts_error') {
+                statusMessage = 'Failed to generate audio';
+            }
+            
+            this.updateStatus(statusMessage);
+            
+            // Reset UI state to allow new input
+            this.isRecording = false;
+            this.isPlayingAudio = false;
+            this.updateRecordingButton();
+            
+            // Clear any pending audio
+            this.audioQueue = [];
+            
+            // Clear response timeouts for current recording
+            if (this.currentRecordingId && this.responseTimeouts.has(this.currentRecordingId)) {
+                clearTimeout(this.responseTimeouts.get(this.currentRecordingId));
+                this.responseTimeouts.delete(this.currentRecordingId);
+                this.pendingRequests.delete(this.currentRecordingId);
+            }
         });
         
         this.socket.on('error', (data) => {
@@ -452,8 +548,54 @@ class VoiceClient {
             // Log all server input comprehensively
             this.logServerInput('state_change', data);
             
-            this.log(`State change: ${data.state} - ${data.message}`);
+            this.log(`State change: ${data.state} - ${data.message} (ready_for_input: ${data.ready_for_input})`);
+            
+            // Update status message
             this.updateStatus(data.message);
+            
+            // Handle ready_for_input flag
+            const readyForInput = data.ready_for_input !== false; // Default to true if not specified
+            
+            // Update UI based on state
+            switch(data.state) {
+                case 'pending':
+                    // Ready for new input
+                    this.setInputEnabled(true);
+                    this.updateProcessingIndicator(false);
+                    break;
+                    
+                case 'processing_stt':
+                    // Processing speech to text
+                    this.setInputEnabled(false);
+                    this.updateProcessingIndicator(true, 'transcribing');
+                    break;
+                    
+                case 'processing_llm':
+                    // Processing with language model
+                    this.setInputEnabled(false);
+                    this.updateProcessingIndicator(true, 'thinking');
+                    break;
+                    
+                case 'processing_tts':
+                    // Converting text to speech
+                    this.setInputEnabled(false);
+                    this.updateProcessingIndicator(true, 'speaking');
+                    break;
+                    
+                case 'error':
+                    // Error state - allow new input
+                    this.setInputEnabled(true);
+                    this.updateProcessingIndicator(false);
+                    break;
+                    
+                default:
+                    this.log(`Unknown state: ${data.state}`);
+            }
+            
+            // Override with explicit ready_for_input if provided
+            if (data.hasOwnProperty('ready_for_input')) {
+                this.setInputEnabled(data.ready_for_input);
+            }
         });
         
         // Start heartbeat
@@ -599,6 +741,9 @@ class VoiceClient {
             return;
         }
         
+        // Check buffer state
+        this.checkSocketState();
+        
         // Convert chunk to base64 and send immediately
         const reader = new FileReader();
         reader.onload = () => {
@@ -631,7 +776,24 @@ class VoiceClient {
             
             this.log(`Streaming packet ${packet.sequence} - ${blob.size} bytes - ID: ${requestId}`);
             
-            this.socket.emit('audio_stream', packet);
+            // Send with acknowledgment callback
+            this.socket.emit('audio_stream', packet, (ack) => {
+                console.log(`Audio packet ${packet.sequence} acknowledged:`, ack);
+                if (this.pendingRequests.has(requestId)) {
+                    const latency = Date.now() - this.pendingRequests.get(requestId).timestamp;
+                    this.log(`Packet ${packet.sequence} ACK latency: ${latency}ms`);
+                    this.pendingRequests.delete(requestId);
+                }
+            });
+            
+            // Also send a test echo
+            if (packet.sequence === 0) {
+                this.socket.emit('echo_test', { timestamp: Date.now() }, (response) => {
+                    console.log('Echo test response:', response);
+                    const latency = response ? Date.now() - response.timestamp : 'no response';
+                    this.log(`Echo test latency: ${latency}ms`);
+                });
+            }
         };
         reader.readAsDataURL(blob);
     }
@@ -1167,6 +1329,151 @@ class VoiceClient {
             console.error('Error in logServerInput:', error);
             this.log(`ERROR: Failed to log server input for ${eventType}`);
         }
+    }
+    
+    setInputEnabled(enabled) {
+        // Enable or disable input controls based on processing state
+        const recordButton = document.getElementById('recordButton');
+        if (recordButton) {
+            recordButton.disabled = !enabled;
+            
+            // Update visual state
+            if (!enabled) {
+                recordButton.classList.add('disabled');
+            } else {
+                recordButton.classList.remove('disabled');
+            }
+        }
+        
+        // Also prevent recording if disabled
+        if (!enabled && this.isRecording) {
+            this.stopRecording();
+        }
+        
+        this.log(`Input ${enabled ? 'enabled' : 'disabled'}`);
+    }
+    
+    updateProcessingIndicator(show, stage = '') {
+        // Update visual processing indicator
+        let indicator = document.getElementById('processingIndicator');
+        
+        // Create indicator if it doesn't exist
+        if (!indicator) {
+            indicator = document.createElement('div');
+            indicator.id = 'processingIndicator';
+            indicator.className = 'processing-indicator';
+            indicator.innerHTML = `
+                <div class="spinner"></div>
+                <span class="processing-text"></span>
+            `;
+            
+            // Add to status area
+            const statusArea = document.querySelector('.status-bar') || document.body;
+            statusArea.appendChild(indicator);
+        }
+        
+        const processingText = indicator.querySelector('.processing-text');
+        
+        if (show) {
+            indicator.style.display = 'flex';
+            
+            // Update text based on stage
+            switch(stage) {
+                case 'transcribing':
+                    processingText.textContent = 'Transcribing...';
+                    break;
+                case 'thinking':
+                    processingText.textContent = 'Thinking...';
+                    break;
+                case 'speaking':
+                    processingText.textContent = 'Generating speech...';
+                    break;
+                default:
+                    processingText.textContent = 'Processing...';
+            }
+        } else {
+            indicator.style.display = 'none';
+        }
+    }
+    
+    // Diagnostic methods
+    checkSocketState() {
+        if (!this.socket) {
+            console.log('Socket not initialized');
+            return;
+        }
+        
+        console.log('=== Socket State Check ===');
+        console.log('Socket connected:', this.socket.connected);
+        console.log('Socket ID:', this.socket.id);
+        
+        if (this.socket.io && this.socket.io.engine) {
+            console.log('Transport:', this.socket.io.engine.transport?.name);
+            console.log('Ready state:', this.socket.io.engine.readyState);
+            console.log('Write buffer length:', this.socket.io.engine.writeBuffer?.length);
+            
+            if (this.socket.io.engine.transport?.ws) {
+                const ws = this.socket.io.engine.transport.ws;
+                console.log('WebSocket readyState:', ws.readyState);
+                console.log('WebSocket bufferedAmount:', ws.bufferedAmount);
+            }
+        }
+        
+        // Check event listeners
+        const events = this.socket._callbacks || {};
+        console.log('Registered event count:', Object.keys(events).length);
+        console.log('Registered events:', Object.keys(events));
+        
+        // Check for buffer overflow
+        this.checkAndClearBuffer();
+    }
+    
+    checkAndClearBuffer() {
+        if (this.socket?.io?.engine?.transport?.ws) {
+            const ws = this.socket.io.engine.transport.ws;
+            if (ws.bufferedAmount > 1024 * 1024) { // 1MB
+                console.warn('WebSocket buffer full:', ws.bufferedAmount);
+                this.log(`WARNING: WebSocket buffer overflow detected: ${ws.bufferedAmount} bytes`);
+                
+                // Force reconnect
+                console.log('Forcing reconnection due to buffer overflow');
+                this.socket.disconnect();
+                setTimeout(() => this.socket.connect(), 1000);
+            }
+        }
+    }
+    
+    startDiagnostics() {
+        // Run diagnostics every 5 seconds
+        setInterval(() => {
+            if (this.debugMode && this.isConnected) {
+                console.log('=== Periodic Diagnostics ===');
+                this.checkSocketState();
+                
+                // Check pending requests
+                if (this.pendingRequests.size > 0) {
+                    console.log(`Pending requests: ${this.pendingRequests.size}`);
+                    this.pendingRequests.forEach((req, id) => {
+                        const age = Date.now() - req.timestamp;
+                        console.log(`  - ${id}: ${req.type} (${age}ms old)`);
+                    });
+                }
+                
+                // Check audio queue
+                console.log(`Audio queue length: ${this.audioQueue.length}`);
+                console.log(`Is playing audio: ${this.isPlayingAudio}`);
+            }
+        }, 5000);
+        
+        // Add a manual diagnostic trigger
+        window.checkSocketState = () => this.checkSocketState();
+        window.forceReconnect = () => {
+            console.log('Forcing reconnection...');
+            this.socket.disconnect();
+            setTimeout(() => this.socket.connect(), 500);
+        };
+        
+        console.log('Diagnostics started. Use window.checkSocketState() to manually check state.');
     }
 }
 
