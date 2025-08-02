@@ -1,0 +1,332 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '18'
+
+jobs:
+  # Code quality and security checks
+  quality:
+    name: Code Quality & Security
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  # Fetch full history for better analysis
+    
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+        cache: 'pip'
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-dev.txt
+    
+    - name: Run pre-commit hooks
+      uses: pre-commit/action@v3.0.1
+    
+    - name: Run security checks with Bandit
+      run: |
+        bandit -r app -f json -o bandit-report.json
+        bandit -r app  # Also run with console output
+      continue-on-error: true
+    
+    - name: Run dependency security check
+      run: |
+        safety check --json --output safety-report.json
+        safety check  # Also run with console output
+      continue-on-error: true
+    
+    - name: Upload security reports
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: security-reports
+        path: |
+          bandit-report.json
+          safety-report.json
+        retention-days: 30
+
+  # Unit and integration tests
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.11', '3.12']
+    
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+        cache: 'pip'
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-dev.txt
+    
+    - name: Create test environment file
+      run: |
+        cp .env.example .env
+        echo "REDIS_URL=redis://localhost:6379/0" >> .env
+        echo "REDIS_ENABLED=true" >> .env
+        echo "TESTING=true" >> .env
+    
+    - name: Run unit tests
+      run: |
+        pytest tests/unit/ -v \
+          --cov=app \
+          --cov-report=xml \
+          --cov-report=html \
+          --cov-report=term-missing \
+          --junitxml=test-results-unit.xml
+    
+    - name: Run integration tests
+      env:
+        REDIS_URL: redis://localhost:6379/0
+      run: |
+        pytest tests/integration/ -v \
+          --junitxml=test-results-integration.xml
+    
+    - name: Upload test results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: test-results-${{ matrix.python-version }}
+        path: |
+          test-results-*.xml
+          htmlcov/
+        retention-days: 30
+    
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v4
+      if: matrix.python-version == '3.11'
+      with:
+        file: ./coverage.xml
+        flags: unittests
+        name: codecov-umbrella
+
+  # Performance tests
+  performance:
+    name: Performance Tests
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+        cache: 'pip'
+    
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-dev.txt
+    
+    - name: Start application in background
+      run: |
+        cp .env.example .env
+        echo "REDIS_URL=redis://localhost:6379/0" >> .env
+        python run.py &
+        sleep 10  # Wait for app to start
+    
+    - name: Run performance tests
+      run: |
+        pytest tests/performance/ -v -m performance \
+          --junitxml=test-results-performance.xml
+    
+    - name: Run load tests
+      run: |
+        timeout 60 locust -f tests/performance/locustfile.py \
+          --host=http://localhost:5000 \
+          --users 10 \
+          --spawn-rate 2 \
+          --run-time 30s \
+          --headless \
+          --csv=load-test-results || true
+    
+    - name: Upload performance results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: performance-results
+        path: |
+          test-results-performance.xml
+          load-test-results*
+        retention-days: 30
+
+  # Build Docker image
+  build:
+    name: Build & Test Docker Image
+    runs-on: ubuntu-latest
+    needs: [quality, test]
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    
+    - name: Build Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        push: false
+        tags: voice-assistant:test
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+    
+    - name: Test Docker image
+      run: |
+        # Start the container
+        docker run -d --name test-container \
+          -p 5000:5000 \
+          -e FLASK_ENV=production \
+          -e REDIS_ENABLED=false \
+          voice-assistant:test
+        
+        # Wait for container to start
+        timeout 30 bash -c 'until curl -f http://localhost:5000/health; do sleep 2; done'
+        
+        # Run health checks
+        curl -f http://localhost:5000/health
+        curl -f http://localhost:5000/health/ready
+        curl -f http://localhost:5000/health/live
+        
+        # Stop container
+        docker stop test-container
+        docker rm test-container
+    
+    - name: Export Docker image
+      if: github.ref == 'refs/heads/main'
+      run: |
+        docker save voice-assistant:test | gzip > voice-assistant-image.tar.gz
+    
+    - name: Upload Docker image artifact
+      if: github.ref == 'refs/heads/main'
+      uses: actions/upload-artifact@v4
+      with:
+        name: docker-image
+        path: voice-assistant-image.tar.gz
+        retention-days: 7
+
+  # Dependency vulnerability scanning
+  dependency-scan:
+    name: Dependency Vulnerability Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Run Snyk to check for vulnerabilities
+      uses: snyk/actions/python@master
+      env:
+        SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      with:
+        args: --severity-threshold=high
+      continue-on-error: true
+    
+    - name: Upload Snyk results
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: snyk.sarif
+
+  # Static Application Security Testing (SAST)
+  sast:
+    name: Static Application Security Testing
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@v3
+      with:
+        languages: python
+    
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v3
+
+  # Infrastructure as Code scanning
+  iac-scan:
+    name: Infrastructure as Code Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Run Checkov action
+      uses: bridgecrewio/checkov-action@master
+      with:
+        directory: .
+        quiet: true
+        soft_fail: true
+        framework: dockerfile,kubernetes
+        output_format: sarif
+        output_file_path: checkov.sarif
+    
+    - name: Upload Checkov results
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: checkov.sarif
+
+  # Notification on failure
+  notify:
+    name: Notify on Failure
+    runs-on: ubuntu-latest
+    needs: [quality, test, build, dependency-scan, sast, iac-scan]
+    if: failure() && github.ref == 'refs/heads/main'
+    
+    steps:
+    - name: Send Slack notification
+      uses: 8398a7/action-slack@v3
+      with:
+        status: failure
+        fields: repo,message,commit,author,action,eventName,ref,workflow
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      if: env.SLACK_WEBHOOK_URL != ''

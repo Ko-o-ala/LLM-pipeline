@@ -1,0 +1,384 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g., v1.0.0)'
+        required: true
+        type: string
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  # Create release
+  create-release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    
+    outputs:
+      release-tag: ${{ steps.tag.outputs.tag }}
+      release-id: ${{ steps.create-release.outputs.id }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    
+    - name: Determine release tag
+      id: tag
+      run: |
+        if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          echo "tag=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+        else
+          echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+        fi
+    
+    - name: Generate changelog
+      id: changelog
+      run: |
+        # Get the previous tag
+        PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+        
+        if [ -z "$PREVIOUS_TAG" ]; then
+          # First release
+          CHANGELOG="## 🎉 Initial Release
+          
+          This is the first release of the Voice Assistant application.
+          
+          ### Features
+          - Real-time voice communication via WebSocket
+          - OpenAI GPT integration
+          - AWS Bedrock support
+          - Redis session management
+          - Comprehensive monitoring and logging
+          - Production-ready Docker deployment
+          - Kubernetes manifests
+          - CI/CD pipeline with GitHub Actions
+          
+          ### Documentation
+          - Complete setup and deployment guides
+          - API documentation
+          - Development workflow documentation"
+        else
+          # Generate changelog from commits
+          CHANGELOG="## What's Changed
+          
+          $(git log $PREVIOUS_TAG..HEAD --pretty=format:"* %s (%h)" --no-merges)
+          
+          **Full Changelog**: https://github.com/${{ github.repository }}/compare/$PREVIOUS_TAG...${{ steps.tag.outputs.tag }}"
+        fi
+        
+        # Save changelog to file
+        echo "$CHANGELOG" > CHANGELOG.md
+        
+        # Also save for use in next step
+        echo "changelog<<EOF" >> $GITHUB_OUTPUT
+        echo "$CHANGELOG" >> $GITHUB_OUTPUT
+        echo "EOF" >> $GITHUB_OUTPUT
+    
+    - name: Create GitHub Release
+      id: create-release
+      uses: actions/create-release@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        tag_name: ${{ steps.tag.outputs.tag }}
+        release_name: Voice Assistant ${{ steps.tag.outputs.tag }}
+        body: ${{ steps.changelog.outputs.changelog }}
+        draft: false
+        prerelease: ${{ contains(steps.tag.outputs.tag, '-') }}
+    
+    - name: Upload changelog
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ steps.create-release.outputs.upload_url }}
+        asset_path: ./CHANGELOG.md
+        asset_name: CHANGELOG.md
+        asset_content_type: text/markdown
+
+  # Build release artifacts
+  build-artifacts:
+    name: Build Release Artifacts
+    runs-on: ubuntu-latest
+    needs: create-release
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    
+    - name: Install build dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install build twine
+    
+    - name: Build Python package
+      run: |
+        python -m build
+    
+    - name: Create source archive
+      run: |
+        git archive --format=tar.gz --prefix=voice-assistant-${{ needs.create-release.outputs.release-tag }}/ HEAD > voice-assistant-${{ needs.create-release.outputs.release-tag }}-source.tar.gz
+    
+    - name: Upload Python wheel
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ steps.create-release.outputs.upload_url }}
+        asset_path: ./dist/voice_assistant-*.whl
+        asset_name: voice-assistant-${{ needs.create-release.outputs.release-tag }}-py3-none-any.whl
+        asset_content_type: application/zip
+    
+    - name: Upload source distribution
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ steps.create-release.outputs.upload_url }}
+        asset_path: ./dist/voice-assistant-*.tar.gz
+        asset_name: voice-assistant-${{ needs.create-release.outputs.release-tag }}-source.tar.gz
+        asset_content_type: application/gzip
+
+  # Build and push release Docker image
+  build-docker:
+    name: Build Release Docker Image
+    runs-on: ubuntu-latest
+    needs: create-release
+    permissions:
+      contents: read
+      packages: write
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    
+    - name: Log in to Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        tags: |
+          type=semver,pattern={{version}},value=${{ needs.create-release.outputs.release-tag }}
+          type=semver,pattern={{major}}.{{minor}},value=${{ needs.create-release.outputs.release-tag }}
+          type=semver,pattern={{major}},value=${{ needs.create-release.outputs.release-tag }}
+          type=raw,value=stable
+    
+    - name: Build and push Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: .
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        platforms: linux/amd64,linux/arm64
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+  # Generate documentation
+  build-docs:
+    name: Build Documentation
+    runs-on: ubuntu-latest
+    needs: create-release
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    
+    - name: Install documentation dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-dev.txt
+    
+    - name: Build documentation
+      run: |
+        cd docs
+        sphinx-build -b html . _build/html
+        tar -czf ../docs-${{ needs.create-release.outputs.release-tag }}.tar.gz -C _build/html .
+    
+    - name: Upload documentation
+      uses: actions/upload-release-asset@v1
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      with:
+        upload_url: ${{ steps.create-release.outputs.upload_url }}
+        asset_path: ./docs-${{ needs.create-release.outputs.release-tag }}.tar.gz
+        asset_name: docs-${{ needs.create-release.outputs.release-tag }}.tar.gz
+        asset_content_type: application/gzip
+
+  # Deploy to production
+  deploy-production:
+    name: Deploy Release to Production
+    runs-on: ubuntu-latest
+    needs: [create-release, build-docker]
+    environment: production
+    if: ${{ !contains(needs.create-release.outputs.release-tag, '-') }}  # Only deploy stable releases
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Setup kubectl
+      uses: azure/setup-kubectl@v4
+      with:
+        version: 'latest'
+    
+    - name: Configure kubectl
+      run: |
+        mkdir -p ~/.kube
+        echo "${{ secrets.KUBE_CONFIG_PRODUCTION }}" | base64 -d > ~/.kube/config
+        chmod 600 ~/.kube/config
+    
+    - name: Deploy release to production
+      run: |
+        # Update image tag in kustomization
+        cd k8s/overlays/production
+        kustomize edit set image voice-assistant=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.create-release.outputs.release-tag }}
+        
+        # Deploy to production
+        kubectl apply -k .
+        
+        # Wait for rollout
+        kubectl rollout status deployment/voice-assistant -n voice-assistant-prod --timeout=600s
+    
+    - name: Verify deployment
+      run: |
+        # Wait for service to be ready
+        timeout 300 bash -c "until curl -f https://voice-assistant.example.com/health; do sleep 10; done"
+        
+        # Verify version
+        VERSION_RESPONSE=$(curl -s https://voice-assistant.example.com/api/status | jq -r '.version')
+        if [ "$VERSION_RESPONSE" != "${{ needs.create-release.outputs.release-tag }}" ]; then
+          echo "Version mismatch: expected ${{ needs.create-release.outputs.release-tag }}, got $VERSION_RESPONSE"
+          exit 1
+        fi
+        
+        echo "Release ${{ needs.create-release.outputs.release-tag }} successfully deployed to production!"
+
+  # Notify stakeholders
+  notify:
+    name: Notify Release
+    runs-on: ubuntu-latest
+    needs: [create-release, deploy-production]
+    if: always()
+    
+    steps:
+    - name: Notify Slack
+      uses: 8398a7/action-slack@v3
+      with:
+        status: ${{ job.status }}
+        text: |
+          🚀 Voice Assistant ${{ needs.create-release.outputs.release-tag }} has been released!
+          
+          📋 Release Notes: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.create-release.outputs.release-tag }}
+          🐳 Docker Image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.create-release.outputs.release-tag }}
+          🌐 Production: https://voice-assistant.example.com
+          
+          ${{ needs.deploy-production.result == 'success' && '✅ Successfully deployed to production!' || '❌ Production deployment failed - manual intervention required' }}
+        fields: repo,message,commit,author,took
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      if: env.SLACK_WEBHOOK_URL != ''
+    
+    - name: Create deployment issue on failure
+      if: needs.deploy-production.result == 'failure'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          github.rest.issues.create({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            title: `🚨 Release ${{ needs.create-release.outputs.release-tag }} deployment failed`,
+            body: `## Deployment Failure
+            
+            The release ${{ needs.create-release.outputs.release-tag }} failed to deploy to production.
+            
+            **Release**: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.create-release.outputs.release-tag }}
+            **Workflow**: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            
+            ### Action Required
+            - [ ] Investigate deployment failure
+            - [ ] Fix issues and redeploy
+            - [ ] Update stakeholders
+            
+            ### Rollback Instructions
+            If immediate rollback is needed:
+            \`\`\`bash
+            kubectl rollout undo deployment/voice-assistant -n voice-assistant-prod
+            \`\`\`
+            `,
+            labels: ['bug', 'critical', 'deployment']
+          })
+
+  # Update documentation site
+  update-docs-site:
+    name: Update Documentation Site
+    runs-on: ubuntu-latest
+    needs: [create-release, build-docs]
+    if: success()
+    
+    steps:
+    - name: Checkout docs repository
+      uses: actions/checkout@v4
+      with:
+        repository: ${{ github.repository }}-docs
+        token: ${{ secrets.DOCS_DEPLOY_TOKEN }}
+        path: docs-site
+    
+    - name: Download documentation
+      uses: actions/download-artifact@v4
+      with:
+        name: docs-${{ needs.create-release.outputs.release-tag }}
+        path: ./docs-temp
+    
+    - name: Update documentation site
+      run: |
+        cd docs-site
+        
+        # Create version directory
+        mkdir -p versions/${{ needs.create-release.outputs.release-tag }}
+        
+        # Extract and copy documentation
+        tar -xzf ../docs-temp/docs-${{ needs.create-release.outputs.release-tag }}.tar.gz -C versions/${{ needs.create-release.outputs.release-tag }}
+        
+        # Update latest symlink
+        rm -f latest
+        ln -s versions/${{ needs.create-release.outputs.release-tag }} latest
+        
+        # Commit and push
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+        git add .
+        git commit -m "Update documentation for release ${{ needs.create-release.outputs.release-tag }}"
+        git push

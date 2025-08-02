@@ -1,277 +1,217 @@
-# Voice Assistant with Flask
+# Voice Assistant WebSocket Application
 
-A real-time voice assistant application built with Flask, featuring WebSocket communication, speech-to-text (STT), language model processing (LLM), and text-to-speech (TTS) capabilities.
+A real-time voice assistant that enables natural voice conversations through your web browser. The application uses state-of-the-art AI models for speech recognition, language understanding, and speech synthesis.
 
 ## Features
 
-- **Real-time Voice Interaction**: WebSocket-based audio streaming for low-latency communication
-- **Speech-to-Text**: OpenAI Whisper integration for accurate transcription
-- **Language Model**: AWS Bedrock Claude integration for intelligent responses
-- **Text-to-Speech**: OpenAI TTS for natural voice synthesis
-- **Session Management**: Redis-backed session storage with in-memory fallback
-- **Audio Processing**: Advanced audio buffering with silence detection
-- **Web Interface**: Interactive UI with push-to-talk and voice activation modes
+- **Real-time Voice Conversations**: Speak naturally and receive voice responses
+- **WebSocket Communication**: Low-latency bidirectional streaming
+- **Advanced AI Integration**:
+  - OpenAI Whisper for speech-to-text
+  - AWS Bedrock Claude for intelligent responses
+  - OpenAI TTS for natural-sounding speech
+- **Session Management**: Maintains conversation context
+- **Rate Limiting**: Prevents abuse while ensuring smooth operation
+- **Production Ready**: Includes health checks, logging, and error handling
 
-## Architecture
+## Prerequisites
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                           Flask Application                     │
-│  ┌───────────────────────────────────────────────────────────┐  │
-│  │                    Flask + Flask-SocketIO                 │  │
-│  │  ┌─────────────┐  ┌──────────────┐   ┌─────────────────┐  │  │
-│  │  │  WebSocket  │  │   Session    │   │  Audio Buffer   │  │  │
-│  │  │  Handler    │  │   Manager    │   │  & Processor    │  │  │
-│  │  └──────┬──────┘  └──────┬───────┘   └────────┬────────┘  │  │
-│  │         │                │                    │           │  │
-│  │  ┌──────▼────────────────▼────────────────────▼────────┐  │  │
-│  │  │              Voice Processing Pipeline              │  │  │
-│  │  │  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌────────┐  │  │  │
-│  │  │  │   STT   │→ │  Claude │→ │   TTS   │→ │ Stream │  │  │  │
-│  │  │  └─────────┘  └─────────┘  └─────────┘  └────────┘  │  │  │
-│  │  └─────────────────────────────────────────────────────┘  │  │
-│  └───────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────┘
+- Python 3.11 or higher
+- OpenAI API key (for Whisper STT and TTS)
+- AWS credentials with Bedrock access (for Claude LLM)
+- Redis (optional, for session persistence)
+- Modern web browser with WebRTC support
+
+## Quick Start
+
+### 1. Clone the Repository
+```bash
+git clone <repository-url>
+cd llm_pipeline
 ```
 
-## Requirements
+### 2. Set Up Virtual Environment
+```bash
+# Create virtual environment
+python -m venv .venv
 
-- Python 3.8+
-- Redis (optional, for distributed session management)
-- AWS Account (for Bedrock)
-- OpenAI API Key
+# Activate virtual environment
+# On Linux/macOS:
+source .venv/bin/activate
 
-## Installation
+# On Windows:
+.venv\Scripts\activate
+```
 
-1. Clone the repository:
-   ```bash
-   git clone <repository-url>
-   cd llm_pipeline
-   ```
+### 3. Install Dependencies
+```bash
+pip install -r requirements.txt
+```
 
-2. Create a virtual environment:
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # On Windows: venv\Scripts\activate
-   ```
+### 4. Configure Environment
+```bash
+# Copy the example environment file
+cp .env.example .env
 
-3. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
+# Edit .env and add your API keys:
+# - OPENAI_API_KEY=your-openai-api-key
+# - AWS_ACCESS_KEY_ID=your-aws-access-key
+# - AWS_SECRET_ACCESS_KEY=your-aws-secret-key
+# - AWS_REGION=us-east-1 (or your preferred region)
+```
 
-4. Copy environment variables:
-   ```bash
-   cp .env.example .env
-   ```
+### 5. Run the Application
+```bash
+# Development mode
+python run.py
 
-5. Configure your `.env` file with:
-   - `OPENAI_API_KEY`: Your OpenAI API key
-   - `AWS_ACCESS_KEY_ID`: AWS access key
-   - `AWS_SECRET_ACCESS_KEY`: AWS secret key
-   - `AWS_REGION`: AWS region (default: ap-northeast-2)
-   - Other optional configurations
+# The application will start on http://localhost:5000
+```
 
 ## Usage
 
-### Development Mode
-
-```bash
-python run.py
-```
-
-Or using the development script:
-```bash
-./scripts/local_dev.sh
-```
-
-### Production Mode
-
-Using Gunicorn with eventlet:
-```bash
-gunicorn --worker-class eventlet -w 1 --bind 0.0.0.0:5000 "app:create_app('production')"
-```
-
-Or using the start script:
-```bash
-./scripts/start_server.sh
-```
-
-### Docker Deployment
-
-```bash
-docker build -t voice-assistant .
-docker run -p 5000:5000 --env-file .env voice-assistant
-```
-
-## Configuration
-
-Key configuration options in `.env`:
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `FLASK_ENV` | Environment mode | development |
-| `SECRET_KEY` | Flask secret key | - |
-| `BEDROCK_MODEL_ID` | Claude model ID | anthropic.claude-sonnet-4-20250514-v1:0 |
-| `OPENAI_TTS_VOICE` | TTS voice selection | alloy |
-| `REDIS_ENABLED` | Enable Redis sessions | false |
-| `AUDIO_SAMPLE_RATE` | Audio sample rate | 16000 |
-| `SILENCE_THRESHOLD` | Silence detection threshold | 500 |
-
-## API Endpoints
-
-### HTTP Endpoints
-
-- `GET /` - Main application interface
-- `GET /health` - Health check endpoint
-- `GET /config` - Configuration status (development only)
-
-### WebSocket Events
-
-#### Client → Server:
-- `connect` - Initialize connection
-- `audio_stream` - Stream audio chunks
-- `text_input` - Send text directly (bypass STT)
-- `get_history` - Retrieve conversation history
-- `clear_history` - Clear conversation history
-
-#### Server → Client:
-- `connected` - Connection confirmed with config
-- `transcription` - STT result
-- `llm_response` - Streaming LLM text
-- `audio_response` - TTS audio chunks
-- `processing_complete` - Pipeline finished
-- `error` - Error notifications
+1. Open your web browser and navigate to `http://localhost:5000`
+2. Allow microphone access when prompted
+3. Click "Start Recording" and speak your message
+4. The assistant will process your speech and respond with voice
+5. Continue the conversation naturally
 
 ## Project Structure
 
 ```
 llm_pipeline/
-├── app/
-│   ├── __init__.py            # Flask app factory
-│   ├── main.py                # Main routes and blueprints
-│   ├── config.py              # Configuration management
-│   ├── websocket_handlers.py  # WebSocket event handlers
-│   ├── voice_processor.py     # Voice pipeline orchestration
-│   ├── audio_buffer.py        # Audio chunk management
-│   ├── session_manager.py     # Session state management
-│   ├── llm_service.py         # AWS Bedrock integration
-│   └── speech_service.py      # OpenAI STT/TTS integration
-├── static/
-│   ├── css/style.css          # Application styles
-│   ├── js/voice_client.js     # Client-side WebSocket logic
-│   └── index.html             # Main UI
-├── tests/
-│   ├── unit/                  # Unit tests
-│   └── integration/           # Integration tests
-├── scripts/
-│   ├── setup_ec2.sh           # EC2 setup script
-│   ├── deploy.sh              # Deployment script
-│   └── start_server.sh        # Server startup script
-├── requirements.txt           # Python dependencies
-├── run.py                     # Application entry point
-├── nginx.conf                 # Nginx configuration
-├── supervisord.conf           # Process management config
-└── .env.example               # Environment template
+├── app/                      # Application code
+│   ├── __init__.py           # Flask app factory
+│   ├── audio_buffer.py       # Audio chunk management
+│   ├── config.py             # Configuration classes
+│   ├── llm_service.py        # AWS Bedrock Claude integration
+│   ├── main.py               # HTTP routes
+│   ├── session_manager.py    # User session handling
+│   ├── speech_service.py     # OpenAI STT/TTS
+│   ├── voice_processor.py    # Voice pipeline orchestration
+│   └── websocket_handlers.py # WebSocket event handlers
+├── static/                   # Frontend assets
+│   ├── css/                  # Stylesheets
+│   └── js/                   # JavaScript (voice_client.js)
+├── templates/                # HTML templates
+├── tests/                    # Test suite
+├── .env.example              # Environment template
+├── requirements.txt          # Python dependencies
+└── run.py                    # Application entry point
 ```
 
-## Testing
+## Configuration
 
-Run tests with pytest:
+### Key Environment Variables
 
+| Variable | Description | Required |
+|----------|-------------|----------|
+| `OPENAI_API_KEY` | OpenAI API key for STT/TTS | Yes |
+| `AWS_ACCESS_KEY_ID` | AWS access key for Bedrock | Yes |
+| `AWS_SECRET_ACCESS_KEY` | AWS secret key | Yes |
+| `AWS_REGION` | AWS region (default: us-east-1) | No |
+| `REDIS_URL` | Redis connection URL | No |
+| `FLASK_ENV` | Environment (development/production) | No |
+
+### Audio Settings
+
+- **Sample Rate**: 16,000 Hz (required by OpenAI)
+- **Silence Duration**: 2 seconds (triggers processing)
+- **Max Recording**: 30 seconds per utterance
+
+## Development
+
+### Running Tests
 ```bash
-# All tests
+# Install test dependencies
+pip install pytest pytest-cov pytest-asyncio
+
+# Run all tests
 pytest
 
-# Unit tests only
+# Run with coverage
+pytest --cov=app --cov-report=html
+
+# Run specific test suite
 pytest tests/unit/
-
-# With coverage
-pytest --cov=app tests/
+pytest tests/integration/
 ```
 
-## Deployment
-
-### EC2 Deployment
-
-1. Launch an EC2 instance (Ubuntu 20.04+ recommended)
-2. Configure security groups for HTTP/HTTPS traffic
-3. Run the setup script:
+### Code Quality
 ```bash
-./scripts/setup_ec2.sh
+# Security scanning
+bandit -r app
+
+# Dependency security check
+safety check
 ```
 
-4. Deploy the application:
+### Production Deployment
+
+For production, use Gunicorn with eventlet:
 ```bash
-./scripts/deploy.sh
+gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 ```
 
-### Using Supervisor
+**Note**: Only one worker (`-w 1`) is recommended due to WebSocket handling.
 
-The application includes a `supervisord.conf` for process management:
+## API Endpoints
 
-```bash
-supervisord -c supervisord.conf
-```
+### HTTP Endpoints
+- `GET /` - Main application interface
+- `GET /health` - Health check endpoint
+- `GET /config/status` - Configuration status (dev only)
 
-### Nginx Configuration
+### WebSocket Events
 
-For production, use Nginx as a reverse proxy. Configuration included in `nginx.conf`.
+**Client → Server:**
+- `connect` - Establish connection
+- `audio_stream` - Send audio chunks
+- `stop_recording` - Process remaining audio
+- `text_input` - Send text directly
 
-## Performance Optimization
-
-- **Audio Chunk Size**: Optimized at 4096 bytes for balance between latency and quality
-- **Silence Detection**: 1.5 second threshold to capture complete utterances
-- **Connection Pooling**: Reuse AWS and OpenAI connections
-- **Response Streaming**: Both LLM and TTS support streaming for lower latency
+**Server → Client:**
+- `connected` - Connection confirmed
+- `transcription` - Speech-to-text result
+- `assistant_response` - LLM response
+- `audio_response` - TTS audio data
+- `state_change` - Processing updates
+- `error` - Error notifications
 
 ## Troubleshooting
 
 ### Common Issues
 
-1. **WebSocket Connection Failed**
-   - Check CORS configuration
-   - Ensure WebSocket support in reverse proxy
+1. **"No audio data received"**
+   - Check microphone permissions
+   - Verify browser supports WebRTC
+   - Check console for JavaScript errors
 
-2. **Audio Not Capturing**
-   - Verify browser permissions for microphone
-   - Check audio format compatibility
+2. **"Rate limit exceeded"**
+   - Wait a moment before sending more audio
+   - Default: 30 audio submissions per minute
 
-3. **High Latency**
-   - Review AWS region selection
-   - Consider upgrading to faster TTS model (tts-1-hd)
-   - Check network connectivity
+3. **Connection drops**
+   - Check network stability
+   - Verify WebSocket support
+   - Review server logs for errors
 
-### Debug Mode
+4. **No speech detected**
+   - Speak clearly and close to microphone
+   - Check audio levels
+   - Adjust silence threshold in config
 
-Enable debug logging:
-```bash
-export FLASK_DEBUG=True
-export LOG_LEVEL=DEBUG
-```
+### Logs
+
+Logs are written to:
+- Console output (development)
+- `app_debug.log` file
+- Structured JSON logs (production)
 
 ## Security Considerations
 
-- Never commit `.env` files or API keys
-- Use HTTPS in production
-- Implement rate limiting for API endpoints
-- Validate and sanitize all user inputs
-- Use IAM roles for AWS services when possible
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests
-5. Submit a pull request
-
-## License
-
-[Your License Here]
-
-## Acknowledgments
-
-- OpenAI for Whisper and TTS APIs
-- AWS Bedrock for Claude LLM
-- Flask and Flask-SocketIO communities
+- API keys should never be committed to version control
+- Use environment variables for sensitive configuration
+- Enable CORS restrictions in production
+- Implement proper authentication for production use
+- Regular dependency updates recommended
