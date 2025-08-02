@@ -285,7 +285,7 @@ def handle_audio_stream(data: Dict[str, Any]) -> None:
             return
         
         # Extract audio data and metadata from client packet
-        audio_data: Optional[str] = data.get('audio')
+        audio_data = data.get('audio')
         sequence_num: int = data.get('sequence', -1)
         timestamp: str = data.get('timestamp', 'unknown')
         chunk_size_client: int = data.get('size', 0)
@@ -298,19 +298,31 @@ def handle_audio_stream(data: Dict[str, Any]) -> None:
             emit('error', {'error': 'No audio data received'})
             return
         
-        # Log audio data type and size before decoding
+        # Log audio data type and size
         logger.debug(f"[{session_id}] Audio data type: {type(audio_data)}, length: {len(audio_data) if audio_data else 0}")
         
-        # Decode base64 audio data from client
-        original_size: int = len(audio_data) if isinstance(audio_data, str) else len(audio_data)
+        # Handle both binary data and legacy base64 strings
         if isinstance(audio_data, str):
+            # Legacy base64 handling
             try:
                 audio_bytes: bytes = base64.b64decode(audio_data)
-                logger.debug(f"[{session_id}] Decoded base64: {original_size} chars -> {len(audio_bytes)} bytes")
-                audio_data = audio_bytes
+                logger.debug(f"[{session_id}] Decoded base64: {len(audio_data)} chars -> {len(audio_bytes)} bytes")
             except Exception as e:
                 logger.error(f"[{session_id}] Base64 decode failed: {str(e)}")
                 emit('error', {'error': 'Invalid base64 audio data'})
+                return
+        elif isinstance(audio_data, bytes):
+            # Direct binary data
+            audio_bytes = audio_data
+            logger.debug(f"[{session_id}] Received binary data: {len(audio_bytes)} bytes")
+        else:
+            # Try to convert other types (e.g., bytearray)
+            try:
+                audio_bytes = bytes(audio_data)
+                logger.debug(f"[{session_id}] Converted to bytes: {len(audio_bytes)} bytes")
+            except Exception as e:
+                logger.error(f"[{session_id}] Failed to convert audio data to bytes: {str(e)}")
+                emit('error', {'error': 'Invalid audio data format'})
                 return
         
         # Initialize audio buffer if needed
@@ -329,12 +341,12 @@ def handle_audio_stream(data: Dict[str, Any]) -> None:
         
         # Update stats
         session['packet_count'] += 1
-        session['total_bytes'] += len(audio_data)
+        session['total_bytes'] += len(audio_bytes)
         
-        logger.info(f"[{session_id}] Adding chunk to buffer - size: {len(audio_data)} bytes, total packets: {session['packet_count']}, total bytes: {session['total_bytes']}")
+        logger.info(f"[{session_id}] Adding chunk to buffer - size: {len(audio_bytes)} bytes, total packets: {session['packet_count']}, total bytes: {session['total_bytes']}")
         
         # Add to audio buffer
-        session['audio_buffer'].add_chunk(audio_data)
+        session['audio_buffer'].add_chunk(audio_bytes)
         
         # Check buffer state
         buffer_size = session['audio_buffer'].get_buffer_size()
@@ -594,11 +606,9 @@ def handle_text_input(data: Dict[str, Any]) -> None:
             audio_data = speech_service.text_to_speech_sync(llm_response)
             
             if audio_data:
-                # Convert to base64 for transmission
-                audio_base64 = base64.b64encode(audio_data).decode('utf-8')
-                
+                # Send binary audio data directly
                 emit('audio_response', {
-                    'audio': audio_base64,
+                    'audio': audio_data,  # Send binary data directly
                     'format': 'mp3',
                     'chunk_size': len(audio_data),
                     'timestamp': int(time.time() * 1000)
@@ -794,15 +804,12 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             
         logger.debug(f"[{session_id}] Session active in namespaces: {active_sessions}")
         
-        # Encode audio to base64 for WebSocket transmission
-        audio_base64: str = base64.b64encode(audio_chunk).decode('utf-8')
-        
-        # Log audio emission details
-        logger.info(f"[{session_id}] Emitting audio chunk - size: {len(audio_chunk)} bytes, base64: {len(audio_base64)} chars")
+        # Send binary audio data directly (no base64 encoding)
+        logger.info(f"[{session_id}] Emitting binary audio chunk - size: {len(audio_chunk)} bytes")
         
         # Use 'to' parameter instead of 'room' for direct emission
         socketio.emit('audio_response', {
-            'audio': audio_base64,
+            'audio': audio_chunk,  # Send binary data directly
             'format': 'mp3',
             'chunk_size': len(audio_chunk),
             'timestamp': int(time.time() * 1000)

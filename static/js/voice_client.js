@@ -435,7 +435,11 @@ class VoiceClient {
             this.logServerInput('audio_response', data);
             
             this.log('Received audio_response event');
-            this.log(`Audio response data - format: ${data.format}, audio length: ${data.audio ? data.audio.length : 'null'}`);
+            if (typeof data.audio === 'string') {
+                this.log(`Audio response data - format: ${data.format}, base64 length: ${data.audio.length}`);
+            } else {
+                this.log(`Audio response data - format: ${data.format}, binary size: ${data.audio ? data.audio.byteLength || data.audio.length : 'null'} bytes`);
+            }
             
             if (!data.audio) {
                 this.log('ERROR: No audio data in response');
@@ -744,58 +748,52 @@ class VoiceClient {
         // Check buffer state
         this.checkSocketState();
         
-        // Convert chunk to base64 and send immediately
-        const reader = new FileReader();
-        reader.onload = () => {
-            const audioData = reader.result.split(',')[1]; // Remove data:audio/webm;base64,
-            
-            const requestId = `audio_${this.requestIdCounter++}_${Date.now()}`;
-            const packet = {
-                audio: audioData,
-                format: 'webm',
-                language: this.currentLanguage,
-                sequence: this.packetSequence++,
-                timestamp: Date.now(),
-                size: blob.size,
-                requestId: requestId
-            };
-            
-            this.totalBytesSent += blob.size;
-            this.packetStats.push({
-                sequence: packet.sequence,
-                size: blob.size,
-                timestamp: packet.timestamp
-            });
-            
-            // Track this request
-            this.pendingRequests.set(requestId, {
-                type: 'audio_chunk',
-                timestamp: Date.now(),
-                sequence: packet.sequence
-            });
-            
-            this.log(`Streaming packet ${packet.sequence} - ${blob.size} bytes - ID: ${requestId}`);
-            
-            // Send with acknowledgment callback
-            this.socket.emit('audio_stream', packet, (ack) => {
-                console.log(`Audio packet ${packet.sequence} acknowledged:`, ack);
-                if (this.pendingRequests.has(requestId)) {
-                    const latency = Date.now() - this.pendingRequests.get(requestId).timestamp;
-                    this.log(`Packet ${packet.sequence} ACK latency: ${latency}ms`);
-                    this.pendingRequests.delete(requestId);
-                }
-            });
-            
-            // Also send a test echo
-            if (packet.sequence === 0) {
-                this.socket.emit('echo_test', { timestamp: Date.now() }, (response) => {
-                    console.log('Echo test response:', response);
-                    const latency = response ? Date.now() - response.timestamp : 'no response';
-                    this.log(`Echo test latency: ${latency}ms`);
-                });
-            }
+        // Send blob directly without base64 conversion
+        const requestId = `audio_${this.requestIdCounter++}_${Date.now()}`;
+        const packet = {
+            audio: blob,  // Send blob directly as binary data
+            format: 'webm',
+            language: this.currentLanguage,
+            sequence: this.packetSequence++,
+            timestamp: Date.now(),
+            size: blob.size,
+            requestId: requestId
         };
-        reader.readAsDataURL(blob);
+        
+        this.totalBytesSent += blob.size;
+        this.packetStats.push({
+            sequence: packet.sequence,
+            size: blob.size,
+            timestamp: packet.timestamp
+        });
+        
+        // Track this request
+        this.pendingRequests.set(requestId, {
+            type: 'audio_chunk',
+            timestamp: Date.now(),
+            sequence: packet.sequence
+        });
+        
+        this.log(`Streaming binary packet ${packet.sequence} - ${blob.size} bytes - ID: ${requestId}`);
+        
+        // Send with acknowledgment callback
+        this.socket.emit('audio_stream', packet, (ack) => {
+            console.log(`Audio packet ${packet.sequence} acknowledged:`, ack);
+            if (this.pendingRequests.has(requestId)) {
+                const latency = Date.now() - this.pendingRequests.get(requestId).timestamp;
+                this.log(`Packet ${packet.sequence} ACK latency: ${latency}ms`);
+                this.pendingRequests.delete(requestId);
+            }
+        });
+        
+        // Also send a test echo
+        if (packet.sequence === 0) {
+            this.socket.emit('echo_test', { timestamp: Date.now() }, (response) => {
+                console.log('Echo test response:', response);
+                const latency = response ? Date.now() - response.timestamp : 'no response';
+                this.log(`Echo test latency: ${latency}ms`);
+            });
+        }
     }
     
     processAudioChunks() {
@@ -865,8 +863,15 @@ class VoiceClient {
         document.getElementById('volumeBar').style.width = '0%';
     }
 
-    async playAudioResponse(audioBase64, format = 'mp3') {
-        this.log(`Processing audio response - format: ${format}, base64 length: ${audioBase64.length}`);
+    async playAudioResponse(audioData, format = 'mp3') {
+        // Handle both base64 string (legacy) and binary blob data
+        if (typeof audioData === 'string') {
+            this.log(`Processing audio response - format: ${format}, base64 length: ${audioData.length}`);
+        } else if (audioData instanceof Blob) {
+            this.log(`Processing binary audio response - format: ${format}, blob size: ${audioData.size} bytes`);
+        } else {
+            this.log(`Processing binary audio response - format: ${format}, data length: ${audioData.length} bytes`);
+        }
         
         // Check connection state
         if (!this.isConnected) {
@@ -881,17 +886,29 @@ class VoiceClient {
         try {
             this.audioQueueLock = true;
             
-            // Create audio blob from base64
-            const audioData = atob(audioBase64);
-            this.log(`Decoded audio data length: ${audioData.length} bytes`);
+            let audioBlob;
             
-            const audioArray = new Uint8Array(audioData.length);
-            for (let i = 0; i < audioData.length; i++) {
-                audioArray[i] = audioData.charCodeAt(i);
+            if (typeof audioData === 'string') {
+                // Legacy base64 handling
+                const decodedData = atob(audioData);
+                this.log(`Decoded audio data length: ${decodedData.length} bytes`);
+                
+                const audioArray = new Uint8Array(decodedData.length);
+                for (let i = 0; i < decodedData.length; i++) {
+                    audioArray[i] = decodedData.charCodeAt(i);
+                }
+                
+                const mimeType = format === 'mp3' ? 'audio/mp3' : 'audio/mpeg';
+                audioBlob = new Blob([audioArray], { type: mimeType });
+            } else if (audioData instanceof Blob) {
+                // Direct blob handling
+                audioBlob = audioData;
+            } else {
+                // Binary data (ArrayBuffer, Uint8Array, etc.)
+                const mimeType = format === 'mp3' ? 'audio/mp3' : 'audio/mpeg';
+                audioBlob = new Blob([audioData], { type: mimeType });
             }
             
-            const mimeType = format === 'mp3' ? 'audio/mp3' : 'audio/mpeg';
-            const audioBlob = new Blob([audioArray], { type: mimeType });
             this.log(`Created audio blob - size: ${audioBlob.size} bytes, type: ${audioBlob.type}`);
             
             const audioUrl = URL.createObjectURL(audioBlob);
