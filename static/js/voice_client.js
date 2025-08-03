@@ -31,6 +31,11 @@ class VoiceClient {
         this.audioQueueLock = false; // Simple mutex for queue operations
         this.maxAudioUrls = 50; // Limit audio URLs to prevent memory leaks
         
+        // Continuous audio stream reconstruction
+        this.currentAudioStream = null; // Current MP3 stream being reconstructed
+        this.audioStreamChunks = []; // Accumulate MP3 byte chunks
+        this.isReceivingStream = false; // Track if currently receiving stream
+        
         // Debug tracking
         this.debugMode = true; // Enable debug mode for troubleshooting
         this.packetSequence = 0;
@@ -435,19 +440,26 @@ class VoiceClient {
             this.logServerInput('audio_response', data);
             
             this.log('Received audio_response event');
-            if (typeof data.audio === 'string') {
-                this.log(`Audio response data - format: ${data.format}, base64 length: ${data.audio.length}`);
+            
+            // Handle different chunk types
+            if (data.is_chunk && data.chunk_type) {
+                this.handleAudioChunk(data);
             } else {
-                this.log(`Audio response data - format: ${data.format}, binary size: ${data.audio ? data.audio.byteLength || data.audio.length : 'null'} bytes`);
+                // Legacy handling for complete audio responses
+                if (typeof data.audio === 'string') {
+                    this.log(`Audio response data - format: ${data.format}, base64 length: ${data.audio.length}`);
+                } else {
+                    this.log(`Audio response data - format: ${data.format}, binary size: ${data.audio ? data.audio.byteLength || data.audio.length : 'null'} bytes`);
+                }
+                
+                if (!data.audio) {
+                    this.log('ERROR: No audio data in response');
+                    this.showError('No audio data received from server');
+                    return;
+                }
+                
+                this.playAudioResponse(data.audio, data.format);
             }
-            
-            if (!data.audio) {
-                this.log('ERROR: No audio data in response');
-                this.showError('No audio data received from server');
-                return;
-            }
-            
-            this.playAudioResponse(data.audio, data.format);
         });
         
         this.socket.on('processing_error', (data) => {
@@ -1049,6 +1061,11 @@ class VoiceClient {
         // Clear audio queue
         this.audioQueue = [];
         this.isPlayingAudio = false;
+        
+        // Reset streaming state
+        this.isReceivingStream = false;
+        this.audioStreamChunks = [];
+        this.currentAudioStream = null;
     }
     
     clearPendingRequests() {
@@ -1460,6 +1477,123 @@ class VoiceClient {
         }
     }
     
+    handleAudioChunk(data) {
+        /**
+         * Handle incoming audio chunk from continuous MP3 stream.
+         * Accumulates byte chunks and reconstructs complete MP3 for playback.
+         */
+        
+        if (data.chunk_type === 'stream_complete') {
+            // Stream completion signal
+            this.log('Received stream completion signal');
+            this.finalizeAudioStream();
+            return;
+        }
+        
+        if (data.chunk_type === 'mp3_bytes') {
+            // MP3 byte chunk - accumulate for reconstruction
+            if (!this.isReceivingStream) {
+                this.log('Starting new audio stream reconstruction');
+                this.isReceivingStream = true;
+                this.audioStreamChunks = [];
+            }
+            
+            this.log(`Accumulating MP3 chunk: ${data.chunk_size} bytes (total chunks: ${this.audioStreamChunks.length + 1})`);
+            this.audioStreamChunks.push(data.audio);
+            
+            return;
+        }
+        
+        this.log(`Unknown chunk type: ${data.chunk_type}`);
+    }
+    
+    async finalizeAudioStream() {
+        /**
+         * Reconstruct complete MP3 from accumulated byte chunks and queue for playback.
+         */
+        
+        if (!this.isReceivingStream || this.audioStreamChunks.length === 0) {
+            this.log('No audio stream to finalize');
+            return;
+        }
+        
+        try {
+            // Calculate total size
+            const totalSize = this.audioStreamChunks.reduce((sum, chunk) => {
+                return sum + (chunk.byteLength || chunk.length);
+            }, 0);
+            
+            this.log(`Reconstructing MP3 from ${this.audioStreamChunks.length} chunks, total size: ${totalSize} bytes`);
+            
+            // Concatenate all chunks into single Uint8Array
+            let offset = 0;
+            const completeAudio = new Uint8Array(totalSize);
+            
+            for (const chunk of this.audioStreamChunks) {
+                const chunkArray = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+                completeAudio.set(chunkArray, offset);
+                offset += chunkArray.length;
+            }
+            
+            this.log(`Reconstructed complete MP3: ${completeAudio.length} bytes`);
+            
+            // Create blob and queue for playback
+            const audioBlob = new Blob([completeAudio], { type: 'audio/mp3' });
+            await this.queueReconstructedAudio(audioBlob);
+            
+        } catch (error) {
+            this.log(`ERROR reconstructing audio stream: ${error.message}`);
+            console.error('Audio reconstruction error:', error);
+            this.showError(`Failed to reconstruct audio: ${error.message}`);
+        } finally {
+            // Reset stream state
+            this.isReceivingStream = false;
+            this.audioStreamChunks = [];
+        }
+    }
+    
+    async queueReconstructedAudio(audioBlob) {
+        /**
+         * Queue reconstructed audio blob for playback.
+         */
+        
+        // Wait if queue is being modified
+        while (this.audioQueueLock) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        
+        try {
+            this.audioQueueLock = true;
+            
+            this.log(`Queueing reconstructed audio blob - size: ${audioBlob.size} bytes`);
+            
+            const audioUrl = URL.createObjectURL(audioBlob);
+            this.log(`Created audio URL: ${audioUrl}`);
+            
+            // Track URL for cleanup with size limit
+            this.audioUrls.add(audioUrl);
+            if (this.audioUrls.size > this.maxAudioUrls) {
+                // Clean up oldest URLs
+                const urlsToRemove = Array.from(this.audioUrls).slice(0, this.audioUrls.size - this.maxAudioUrls);
+                urlsToRemove.forEach(url => {
+                    URL.revokeObjectURL(url);
+                    this.audioUrls.delete(url);
+                    this.log(`Removed old audio URL to prevent memory leak: ${url}`);
+                });
+            }
+            
+            // Add to queue
+            this.audioQueue.push(audioUrl);
+            this.log(`Added reconstructed audio to queue - queue length: ${this.audioQueue.length}`);
+            
+        } finally {
+            this.audioQueueLock = false;
+        }
+        
+        // Play next audio outside of lock
+        this.playNextAudio();
+    }
+
     startDiagnostics() {
         // Run diagnostics every 5 seconds
         setInterval(() => {
@@ -1479,6 +1613,8 @@ class VoiceClient {
                 // Check audio queue
                 console.log(`Audio queue length: ${this.audioQueue.length}`);
                 console.log(`Is playing audio: ${this.isPlayingAudio}`);
+                console.log(`Is receiving stream: ${this.isReceivingStream}`);
+                console.log(`Stream chunks accumulated: ${this.audioStreamChunks.length}`);
             }
         }, 5000);
         

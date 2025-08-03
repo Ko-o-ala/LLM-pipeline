@@ -348,11 +348,22 @@ class VoiceProcessor:
             # Step 3: Text-to-Speech with Streaming
             logger.info(f"Starting TTS for session {session_id}")
             
-            # Stream TTS audio chunks for lower latency
-            # Client can start playing audio before full synthesis completes
-            async for audio_chunk in self.speech_service.text_to_speech_stream(response_text):
+            # Stream TTS audio as continuous byte chunks for smooth playback
+            # Client reconstructs complete MP3 from byte chunks
+            logger.debug(f"[{session_id}] Starting continuous TTS byte streaming for response")
+            chunk_count = 0
+            async for audio_chunk in self.speech_service.text_to_speech_stream(response_text, chunk_size=8192):
                 if audio_chunk and self.on_tts_audio:
+                    chunk_count += 1
+                    logger.debug(f"[{session_id}] Streaming TTS chunk {chunk_count}: {len(audio_chunk)} bytes")
                     self.on_tts_audio(session_id, audio_chunk)
+            
+            logger.info(f"[{session_id}] Completed TTS streaming: {chunk_count} chunks sent")
+            
+            # Signal completion to client after all chunks are sent
+            if self.on_tts_audio and chunk_count > 0:
+                # Send a special completion marker
+                self.on_tts_audio(session_id, b'')  # Empty bytes indicates stream end
             
             logger.info(f"Voice processing complete for session {session_id}")
             
@@ -461,10 +472,20 @@ class VoiceProcessor:
                 response_text
             )
             
-            # TTS
-            audio_data = await self.speech_service.text_to_speech(response_text)
-            if audio_data and self.on_tts_audio:
-                self.on_tts_audio(session_id, audio_data)
+            # TTS with continuous byte streaming
+            logger.debug(f"[{session_id}] Starting TTS byte streaming for text input")
+            chunk_count = 0
+            async for audio_chunk in self.speech_service.text_to_speech_stream(response_text, chunk_size=8192):
+                if audio_chunk and self.on_tts_audio:
+                    chunk_count += 1
+                    logger.debug(f"[{session_id}] Text input TTS chunk {chunk_count}: {len(audio_chunk)} bytes")
+                    self.on_tts_audio(session_id, audio_chunk)
+            
+            logger.info(f"[{session_id}] Text input TTS streaming complete: {chunk_count} chunks")
+            
+            # Signal completion for text input TTS
+            if self.on_tts_audio and chunk_count > 0:
+                self.on_tts_audio(session_id, b'')  # Empty bytes indicates stream end
             
         except Exception as e:
             logger.error(f"Error processing text input: {str(e)}")

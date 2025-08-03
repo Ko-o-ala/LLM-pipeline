@@ -323,28 +323,30 @@ class SpeechService:
             logger.error(f"TTS failed: {str(e)}")
             return None
     
-    async def text_to_speech_stream(self, text: str, voice: Optional[str] = None) -> AsyncGenerator[bytes, None]:
-        """Stream text-to-speech conversion for reduced latency.
+    async def text_to_speech_stream(self, text: str, voice: Optional[str] = None, chunk_size: int = 8192) -> AsyncGenerator[bytes, None]:
+        """Stream text-to-speech with continuous byte-level chunking.
         
-        Splits text into sentences and generates audio for each sentence
-        separately. This allows the client to start playing audio before
-        the entire response is synthesized.
+        Generates complete MP3 audio for the entire text, then streams it
+        in byte-level chunks. This provides smooth continuous audio playback
+        without per-sentence MP3 overhead.
         
-        The streaming approach is particularly useful for:
-        - Long responses that would have high latency if processed at once
-        - Creating a more natural conversational flow
-        - Reducing memory usage for large texts
+        The continuous streaming approach provides:
+        - No audio gaps between chunks
+        - Reduced format overhead (single MP3 header)
+        - Smooth playback experience
+        - Efficient bandwidth usage
         
         Args:
             text: Text to convert to speech
             voice: Optional voice selection
+            chunk_size: Size of byte chunks to stream (default: 8192 bytes)
         
         Yields:
-            bytes: MP3 audio chunks, one per sentence
+            bytes: Raw MP3 byte chunks from continuous audio stream
             
         Note:
-            Each chunk is a complete MP3 file that can be played independently.
-            The client should handle concatenation or sequential playback.
+            Chunks are raw bytes from a single MP3 file. Client should
+            concatenate chunks to reconstruct the complete audio.
         """
         if not self.client:
             self._init_client()
@@ -353,20 +355,30 @@ class SpeechService:
                 return
         
         try:
-            # Split text into sentences for streaming
-            sentences = self._split_into_sentences(text)
+            # Generate complete audio for entire text
+            logger.info(f"Generating complete TTS audio for {len(text)} characters")
+            complete_audio = await self.text_to_speech(text, voice)
             
-            for sentence in sentences:
-                if not sentence.strip():
-                    continue
+            if not complete_audio:
+                logger.error("Failed to generate complete audio")
+                return
+            
+            logger.info(f"Generated MP3 audio: {len(complete_audio)} bytes, streaming in {chunk_size}-byte chunks")
+            
+            # Stream the complete audio in byte-level chunks
+            total_chunks = (len(complete_audio) + chunk_size - 1) // chunk_size
+            
+            for i in range(0, len(complete_audio), chunk_size):
+                chunk_num = (i // chunk_size) + 1
+                chunk = complete_audio[i:i + chunk_size]
                 
-                # Generate audio for each sentence
-                audio_data = await self.text_to_speech(sentence, voice)
-                if audio_data:
-                    yield audio_data
+                logger.debug(f"Streaming chunk {chunk_num}/{total_chunks}: {len(chunk)} bytes (offset {i})")
+                yield chunk
+                
+            logger.info(f"Completed streaming {total_chunks} chunks totaling {len(complete_audio)} bytes")
                     
         except Exception as e:
-            logger.error(f"TTS streaming failed: {str(e)}")
+            logger.error(f"TTS continuous streaming failed: {str(e)}")
     
     def _split_into_sentences(self, text: str) -> List[str]:
         """Split text into sentences for streaming TTS.

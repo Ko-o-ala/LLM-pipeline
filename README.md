@@ -169,6 +169,10 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 - `audio_stream` - Send audio chunks
 - `stop_recording` - Process remaining audio
 - `text_input` - Send text directly
+- `get_conversation_history` - Retrieve chat history
+- `clear_conversation` - Clear chat history
+- `ping` - Keep connection alive
+- `restore_session` - Restore previous session
 
 **Server → Client:**
 - `connected` - Connection confirmed
@@ -177,6 +181,13 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 - `audio_response` - TTS audio data
 - `state_change` - Processing updates
 - `error` - Error notifications
+- `processing_error` - Processing pipeline errors
+- `audio_received` - Audio chunk acknowledgment
+- `conversation_history` - Array of conversation messages
+- `conversation_cleared` - Confirmation of cleared history
+- `session_restored` - Session restoration status
+- `recording_stopped` - Recording stop acknowledgment
+- `pong` - Heartbeat response
 
 ## Troubleshooting
 

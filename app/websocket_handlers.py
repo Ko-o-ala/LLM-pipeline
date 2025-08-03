@@ -777,17 +777,16 @@ def on_llm_response(session_id: str, response: str) -> None:
 def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
     """Handle text-to-speech audio chunk delivery.
     
-    Called by VoiceProcessor when OpenAI TTS generates audio chunks.
-    Validates the connection is still active before sending audio
-    to prevent errors with disconnected clients.
+    Called by VoiceProcessor when OpenAI TTS generates audio byte chunks.
+    These are continuous MP3 byte chunks that the client will reconstruct
+    into a complete audio stream for smooth playback.
     
     Args:
         session_id: Unique session identifier
-        audio_chunk: MP3 audio data chunk
+        audio_chunk: Raw MP3 byte chunk (part of continuous stream)
     
     Emits:
-        audio_response: Base64 encoded audio chunk
-        state_change: Update to 'pending' state when complete
+        audio_response: Binary audio chunk for client reconstruction
         processing_error: Error notification if sending fails
     """
     # Validate connection before emitting
@@ -804,31 +803,50 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             
         logger.debug(f"[{session_id}] Session active in namespaces: {active_sessions}")
         
-        # Send binary audio data directly (no base64 encoding)
-        logger.info(f"[{session_id}] Emitting binary audio chunk - size: {len(audio_chunk)} bytes")
+        # Check for stream completion signal (empty bytes)
+        if len(audio_chunk) == 0:
+            logger.info(f"[{session_id}] TTS stream complete - sending completion signal")
+            
+            # Send completion signal to client
+            socketio.emit('audio_response', {
+                'audio': None,  # No audio data
+                'format': 'mp3',
+                'chunk_size': 0,
+                'timestamp': int(time.time() * 1000),
+                'is_chunk': True,
+                'chunk_type': 'stream_complete',  # Signal stream completion
+                'stream_complete': True
+            }, to=session_id)
+            
+            # Update session state to complete
+            session = session_manager.get_session(session_id)
+            if session:
+                session['processing_state'] = 'complete'
+                session_manager.update_session(session_id, session)
+            
+            # Send final state update
+            socketio.emit('state_change', {
+                'state': 'pending',
+                'ready_for_input': True,
+                'message': 'Ready for new voice input'
+            }, to=session_id, namespace='/')
+            
+            return
+        
+        # Send binary audio chunk directly (continuous MP3 byte stream)
+        logger.debug(f"[{session_id}] Emitting MP3 byte chunk - size: {len(audio_chunk)} bytes")
         
         # Use 'to' parameter instead of 'room' for direct emission
         socketio.emit('audio_response', {
-            'audio': audio_chunk,  # Send binary data directly
+            'audio': audio_chunk,  # Raw MP3 bytes (part of continuous stream)
             'format': 'mp3',
             'chunk_size': len(audio_chunk),
-            'timestamp': int(time.time() * 1000)
+            'timestamp': int(time.time() * 1000),
+            'is_chunk': True,  # Indicate this is part of continuous stream
+            'chunk_type': 'mp3_bytes'  # Specify chunk type for client handling
         }, to=session_id)
         
-        logger.debug(f"[{session_id}] Audio chunk emitted successfully")
-        
-        # Update session state for TTS completion
-        session = session_manager.get_session(session_id)
-        if session:
-            session['processing_state'] = 'complete'
-            session_manager.update_session(session_id, session)
-        
-        # Send completion state update
-        socketio.emit('state_change', {
-            'state': 'pending',
-            'ready_for_input': True,
-            'message': 'Ready for new voice input'
-        }, to=session_id, namespace='/')
+        logger.debug(f"[{session_id}] MP3 byte chunk emitted successfully")
         
     except Exception as e:
         logger.error(f"[{session_id}] Error emitting audio: {str(e)}")
