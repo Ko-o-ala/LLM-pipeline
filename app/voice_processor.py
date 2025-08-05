@@ -13,7 +13,7 @@ The VoiceProcessor class serves as the central orchestrator for:
 Key Features:
 - Asynchronous processing with eventlet compatibility
 - Callback-based architecture for real-time updates
-- Session state management and conversation history
+- Session state management
 - Error handling and recovery
 - Support for both audio and text input
 - Streaming capabilities for reduced latency
@@ -94,7 +94,6 @@ class VoiceProcessor:
         self,
         audio_data: bytes,
         session_id: str,
-        conversation_history: Optional[List[Dict[str, str]]] = None,
         language: Optional[str] = None
     ) -> None:
         """Process audio through the complete STT → LLM → TTS pipeline.
@@ -113,7 +112,6 @@ class VoiceProcessor:
         Args:
             audio_data: Raw audio bytes to process (must be compatible with OpenAI Whisper)
             session_id: Unique session identifier for tracking and callbacks
-            conversation_history: Previous conversation messages for context
             language: Optional language code for transcription (e.g., 'en', 'es')
         
         Note:
@@ -126,7 +124,6 @@ class VoiceProcessor:
             self._process_audio_sync,
             audio_data,
             session_id,
-            conversation_history,
             language
         )
     
@@ -134,7 +131,6 @@ class VoiceProcessor:
         self,
         audio_data: bytes,
         session_id: str,
-        conversation_history: Optional[List[Dict[str, str]]] = None,
         language: Optional[str] = None
     ) -> None:
         """Synchronous audio processing pipeline implementation.
@@ -153,7 +149,6 @@ class VoiceProcessor:
         Args:
             audio_data: Raw audio bytes to process
             session_id: Session identifier for callbacks and state tracking
-            conversation_history: Previous conversation for context
             language: Optional language for STT
         
         Raises:
@@ -185,10 +180,9 @@ class VoiceProcessor:
             # Step 2: Language Model Processing
             logger.info(f"Starting LLM processing for session {session_id}")
             
-            # Generate response using conversation context
+            # Generate response without conversation context
             response_text = self.llm_service.generate_response_sync(
-                prompt=transcription,
-                conversation_history=conversation_history
+                prompt=transcription
             )
             
             if not response_text:
@@ -200,13 +194,6 @@ class VoiceProcessor:
             if self.on_llm_response:
                 self.on_llm_response(session_id, response_text)
             
-            # Persist conversation turn to session history
-            if self.session_manager:
-                self.session_manager.add_conversation_turn(
-                    session_id,
-                    transcription,
-                    response_text
-                )
             
             # Step 3: Text-to-Speech Synthesis
             logger.info(f"Starting TTS for session {session_id}")
@@ -259,7 +246,6 @@ class VoiceProcessor:
         self,
         audio_data: bytes,
         session_id: str,
-        conversation_history: Optional[List[Dict[str, str]]] = None,
         language: Optional[str] = None
     ) -> None:
         """Asynchronous audio processing pipeline with streaming support.
@@ -311,8 +297,7 @@ class VoiceProcessor:
             # Use streaming for faster perceived response time
             response_text = ""
             async for chunk in self.llm_service.generate_response_stream(
-                prompt=transcription,
-                conversation_history=conversation_history
+                prompt=transcription
             ):
                 response_text += chunk
                 
@@ -324,8 +309,7 @@ class VoiceProcessor:
             if not response_text:
                 # Fallback to non-streaming
                 response_text = await self.llm_service.generate_response(
-                    prompt=transcription,
-                    conversation_history=conversation_history
+                    prompt=transcription
                 )
                 
                 if not response_text:
@@ -337,13 +321,6 @@ class VoiceProcessor:
             if self.on_llm_response:
                 self.on_llm_response(session_id, response_text)
             
-            # Persist conversation turn to session history
-            if self.session_manager:
-                self.session_manager.add_conversation_turn(
-                    session_id,
-                    transcription,
-                    response_text
-                )
             
             # Step 3: Text-to-Speech with Streaming
             logger.info(f"Starting TTS for session {session_id}")
@@ -420,8 +397,7 @@ class VoiceProcessor:
     async def process_text_input(
         self,
         text: str,
-        session_id: str,
-        conversation_history: Optional[List[Dict[str, str]]] = None
+        session_id: str
     ) -> None:
         """Process text input directly without speech recognition.
         
@@ -439,7 +415,6 @@ class VoiceProcessor:
         Args:
             text: User's text input
             session_id: Session identifier for tracking
-            conversation_history: Previous conversation for context
         
         Note:
             Currently uses async methods but runs in eventlet context.
@@ -454,8 +429,7 @@ class VoiceProcessor:
             
             # LLM Processing
             response_text = await self.llm_service.generate_response(
-                prompt=text,
-                conversation_history=conversation_history
+                prompt=text
             )
             
             if not response_text:
@@ -465,12 +439,6 @@ class VoiceProcessor:
             if self.on_llm_response:
                 self.on_llm_response(session_id, response_text)
             
-            # Update session
-            self.session_manager.add_conversation_turn(
-                session_id,
-                text,
-                response_text
-            )
             
             # TTS with continuous byte streaming
             logger.debug(f"[{session_id}] Starting TTS byte streaming for text input")

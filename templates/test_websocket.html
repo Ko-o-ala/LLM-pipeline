@@ -122,9 +122,7 @@
                 
                 // Override metrics for test tracking
                 this.testMetrics = {
-                    pingsSent: 0,
-                    pongsReceived: 0,
-                    latencies: [],
+                    audiosSent: 0,
                     events: []
                 };
                 
@@ -382,9 +380,7 @@
                 document.getElementById('logCount').textContent = '0 entries';
                 document.getElementById('eventList').innerHTML = '';
                 this.testMetrics = {
-                    pingsSent: 0,
-                    pongsReceived: 0,
-                    latencies: [],
+                    audiosSent: 0,
                     events: []
                 };
                 this.updateTestMetrics();

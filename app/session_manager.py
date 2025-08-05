@@ -7,7 +7,6 @@ Key Features:
 1. Thread Safety: Uses RLock per session to prevent race conditions
 2. Redis Integration: Primary storage with automatic failover
 3. Session Expiration: Automatic cleanup of expired sessions
-4. Conversation History: Maintains chat history with configurable limits
 5. Lazy Initialization: Defers Redis connection until first use
 
 Architecture:
@@ -21,7 +20,6 @@ Session Structure:
         'id': str,
         'created_at': ISO timestamp,
         'last_activity': ISO timestamp,
-        'conversation_history': List[Dict],
         'processing_state': str,
         'ready_for_input': bool,
         'metadata': Dict
@@ -57,8 +55,7 @@ class SessionManager:
     - Persistent storage via Redis (when available)
     - Automatic failover to in-memory storage
     - Session expiration and cleanup
-    - Conversation history management
-    
+        
     The manager uses lazy initialization to defer Redis connection setup
     until the Flask application context is available.
     
@@ -153,7 +150,7 @@ class SessionManager:
         
         Creates a session with default values and stores it in Redis
         (if available) or in-memory storage. The session includes
-        conversation history, processing state, and metadata.
+        processing state and metadata.
         
         Args:
             session_id: Unique identifier for the session
@@ -172,7 +169,6 @@ class SessionManager:
                 'id': session_id,
                 'created_at': datetime.now(timezone.utc).isoformat(),
                 'last_activity': datetime.now(timezone.utc).isoformat(),
-                'conversation_history': [],
                 'processing_state': 'pending',
                 'ready_for_input': True,
                 'metadata': {
@@ -247,10 +243,7 @@ class SessionManager:
     def update_session(self, session_id: str, updates: Dict[str, Any]) -> bool:
         """Update session data with new values.
         
-        Updates specific fields in the session. Special handling for:
-        - conversation_history: Appends to existing history
-        - Automatic trimming of conversation history based on config
-        - Updates last_activity timestamp
+        Updates specific fields in the session and refreshes the last_activity timestamp.
         
         Args:
             session_id: Session to update
@@ -272,25 +265,9 @@ class SessionManager:
             
             # Update session data
             for key, value in updates.items():
-                if key == 'conversation_history' and isinstance(value, list):
-                    # Append to conversation history if it's a list
-                    session['conversation_history'].extend(value)
-                    # Trim conversation history if too long
-                    try:
-                        max_length = current_app.config.get('MAX_CONVERSATION_LENGTH', 20)
-                    except RuntimeError:
-                        max_length = 20
-                    
-                    if len(session['conversation_history']) > max_length:
-                        session['conversation_history'] = session['conversation_history'][-max_length:]
-                else:
-                    session[key] = value
+                session[key] = value
             
             session['last_activity'] = datetime.now(timezone.utc).isoformat()
-            
-            # Update metadata
-            if 'conversation_history' in session:
-                session['metadata']['message_count'] = len(session['conversation_history'])
             
             return self._update_session(session_id, session)
     
@@ -332,35 +309,6 @@ class SessionManager:
         self.sessions[session_id] = session
         return True
     
-    def add_conversation_turn(self, session_id: str, user_message: str, assistant_message: str) -> None:
-        """Add a conversation turn to the session history.
-        
-        Appends a user message and assistant response to the conversation
-        history. The history is automatically trimmed based on the
-        MAX_CONVERSATION_LENGTH configuration.
-        
-        Args:
-            session_id: Session to update
-            user_message: The user's input message
-            assistant_message: The assistant's response
-            
-        Note:
-            Thread-safe: Uses session-specific lock
-        """
-        lock = self._get_session_lock(session_id)
-        
-        with lock:
-            conversation_turn = {
-                'timestamp': datetime.now(timezone.utc).isoformat(),
-                'user': user_message,
-                'assistant': assistant_message
-            }
-            
-            self.update_session(session_id, {
-                'conversation_history': [conversation_turn]
-            })
-            
-            logger.debug(f"Added conversation turn to session {session_id}")
     
     def remove_session(self, session_id: str) -> bool:
         """Remove a session from all storage.

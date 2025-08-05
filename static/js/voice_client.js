@@ -37,7 +37,7 @@ class VoiceClient {
         this.isReceivingStream = false; // Track if currently receiving stream
         
         // Debug tracking
-        this.debugMode = true; // Enable debug mode for troubleshooting
+        this.debugMode = false; // Enable debug mode for troubleshooting
         this.packetSequence = 0;
         this.totalBytesSent = 0;
         this.packetStats = [];
@@ -55,9 +55,6 @@ class VoiceClient {
         // Rate limiting
         this.rateLimits = null;
         
-        // Heartbeat
-        this.heartbeatInterval = null;
-        this.lastPongTime = Date.now();
         
         // Session persistence
         this.persistentSessionId = this.loadSessionId();
@@ -85,7 +82,7 @@ class VoiceClient {
         this.setupAudioPlaybackUnlock();
         
         // Start diagnostic monitoring
-        this.startDiagnostics();
+        // this.startDiagnostics();
     }
 
     setupEventListeners() {
@@ -127,9 +124,9 @@ class VoiceClient {
             document.getElementById('volumeValue').textContent = e.target.value + '%';
         });
 
-        // Clear conversation
+        // Clear conversation (local only, no server interaction)
         document.getElementById('clearButton').addEventListener('click', () => {
-            this.clearConversation();
+            this.clearConversationLocal();
         });
 
         // Settings panel
@@ -336,7 +333,6 @@ class VoiceClient {
             this.isConnected = false;
             this.updateConnectionStatus(false);
             this.updateStatus('Disconnected');
-            this.stopHeartbeat();
             
             // Clean up any pending requests
             this.clearPendingRequests();
@@ -388,52 +384,15 @@ class VoiceClient {
             
             // Log all registered event listeners
             this.log('Registered socket events:');
-            const events = ['audio_response', 'transcription', 'assistant_response', 'processing_error', 'error', 'audio_received'];
+            const events = ['audio_response', 'error', 'session_restored'];
             events.forEach(event => {
                 const hasListener = this.socket.hasListeners(event);
                 this.log(`  - ${event}: ${hasListener ? 'registered' : 'NOT registered'}`);
             });
         });
         
-        this.socket.on('audio_received', (data) => {
-            // Log all server input comprehensively
-            this.logServerInput('audio_received', data);
-            
-            if (this.debugMode) {
-                this.log(`Audio received ack - seq: ${data.sequence}, buffer: ${data.buffer_chunks} chunks, ${data.buffer_duration}s`);
-            }
-            
-            // Clear pending request if we have a requestId
-            if (data.requestId && this.pendingRequests.has(data.requestId)) {
-                const request = this.pendingRequests.get(data.requestId);
-                const latency = Date.now() - request.timestamp;
-                this.log(`Request ${data.requestId} acknowledged - latency: ${latency}ms`);
-                this.pendingRequests.delete(data.requestId);
-            }
-            
-            this.updateStatus('Processing...');
-        });
         
-        this.socket.on('transcription', (data) => {
-            // Log all server input comprehensively
-            this.logServerInput('transcription', data);
-            
-            this.displayTranscription(data.text);
-            
-            // Clear recording timeout if we get a transcription
-            if (this.currentRecordingId && this.responseTimeouts.has(this.currentRecordingId)) {
-                clearTimeout(this.responseTimeouts.get(this.currentRecordingId));
-                this.responseTimeouts.delete(this.currentRecordingId);
-                this.pendingRequests.delete(this.currentRecordingId);
-            }
-        });
         
-        this.socket.on('assistant_response', (data) => {
-            // Log all server input comprehensively
-            this.logServerInput('assistant_response', data);
-            
-            this.displayAssistantResponse(data.text);
-        });
         
         this.socket.on('audio_response', (data) => {
             // Log all server input comprehensively
@@ -445,66 +404,18 @@ class VoiceClient {
             if (data.is_chunk && data.chunk_type) {
                 this.handleAudioChunk(data);
             } else {
-                // Legacy handling for complete audio responses
-                if (typeof data.audio === 'string') {
-                    this.log(`Audio response data - format: ${data.format}, base64 length: ${data.audio.length}`);
-                } else {
-                    this.log(`Audio response data - format: ${data.format}, binary size: ${data.audio ? data.audio.byteLength || data.audio.length : 'null'} bytes`);
-                }
-                
                 if (!data.audio) {
                     this.log('ERROR: No audio data in response');
                     this.showError('No audio data received from server');
                     return;
                 }
+
+                this.log(`Audio response data - format: ${data.format}, binary size: ${data.audio ? data.audio.byteLength || data.audio.length : 'null'} bytes`);
                 
                 this.playAudioResponse(data.audio, data.format);
             }
         });
         
-        this.socket.on('processing_error', (data) => {
-            // Log all server input comprehensively
-            this.logServerInput('processing_error', data);
-            
-            // Handle enhanced error information
-            const errorDetails = data.error_details || {};
-            const errorType = errorDetails.type || 'unknown';
-            const errorStage = errorDetails.stage || 'unknown';
-            const errorService = errorDetails.service || null;
-            
-            // Log detailed error information
-            this.log(`Processing error - Type: ${errorType}, Stage: ${errorStage}, Service: ${errorService}`);
-            
-            // Show user-friendly error message
-            this.showError(data.error);
-            
-            // Update status based on error type
-            let statusMessage = 'Error occurred';
-            if (errorType === 'transcription_error') {
-                statusMessage = 'Failed to understand audio';
-            } else if (errorType === 'llm_error') {
-                statusMessage = 'Failed to generate response';
-            } else if (errorType === 'tts_error') {
-                statusMessage = 'Failed to generate audio';
-            }
-            
-            this.updateStatus(statusMessage);
-            
-            // Reset UI state to allow new input
-            this.isRecording = false;
-            this.isPlayingAudio = false;
-            this.updateRecordingButton();
-            
-            // Clear any pending audio
-            this.audioQueue = [];
-            
-            // Clear response timeouts for current recording
-            if (this.currentRecordingId && this.responseTimeouts.has(this.currentRecordingId)) {
-                clearTimeout(this.responseTimeouts.get(this.currentRecordingId));
-                this.responseTimeouts.delete(this.currentRecordingId);
-                this.pendingRequests.delete(this.currentRecordingId);
-            }
-        });
         
         this.socket.on('error', (data) => {
             // Log all server input comprehensively
@@ -520,32 +431,8 @@ class VoiceClient {
             }
         });
         
-        // Add missing event handlers
-        this.socket.on('recording_stopped', (data) => {
-            // Log all server input comprehensively
-            this.logServerInput('recording_stopped', data);
-            
-            this.log(`Recording stop acknowledged - status: ${data.status}`);
-            if (data.stats) {
-                this.log(`Server stats - packets: ${data.stats.total_packets}, bytes: ${data.stats.total_bytes}, duration: ${data.stats.final_duration}s`);
-            }
-            this.updateStatus('Ready to listen');
-        });
         
-        this.socket.on('pong', (data) => {
-            // Log all server input comprehensively
-            this.logServerInput('pong', data);
-            
-            this.lastPongTime = Date.now();
-            this.log('Heartbeat pong received');
-        });
         
-        this.socket.on('conversation_cleared', (data) => {
-            // Log all server input comprehensively
-            this.logServerInput('conversation_cleared', data);
-            
-            this.log('Conversation cleared acknowledged');
-        });
         
         this.socket.on('session_restored', (data) => {
             // Log all server input comprehensively
@@ -559,63 +446,7 @@ class VoiceClient {
             }
         });
         
-        // Add state change handler (new from our server changes)
-        this.socket.on('state_change', (data) => {
-            // Log all server input comprehensively
-            this.logServerInput('state_change', data);
-            
-            this.log(`State change: ${data.state} - ${data.message} (ready_for_input: ${data.ready_for_input})`);
-            
-            // Update status message
-            this.updateStatus(data.message);
-            
-            // Handle ready_for_input flag
-            const readyForInput = data.ready_for_input !== false; // Default to true if not specified
-            
-            // Update UI based on state
-            switch(data.state) {
-                case 'pending':
-                    // Ready for new input
-                    this.setInputEnabled(true);
-                    this.updateProcessingIndicator(false);
-                    break;
-                    
-                case 'processing_stt':
-                    // Processing speech to text
-                    this.setInputEnabled(false);
-                    this.updateProcessingIndicator(true, 'transcribing');
-                    break;
-                    
-                case 'processing_llm':
-                    // Processing with language model
-                    this.setInputEnabled(false);
-                    this.updateProcessingIndicator(true, 'thinking');
-                    break;
-                    
-                case 'processing_tts':
-                    // Converting text to speech
-                    this.setInputEnabled(false);
-                    this.updateProcessingIndicator(true, 'speaking');
-                    break;
-                    
-                case 'error':
-                    // Error state - allow new input
-                    this.setInputEnabled(true);
-                    this.updateProcessingIndicator(false);
-                    break;
-                    
-                default:
-                    this.log(`Unknown state: ${data.state}`);
-            }
-            
-            // Override with explicit ready_for_input if provided
-            if (data.hasOwnProperty('ready_for_input')) {
-                this.setInputEnabled(data.ready_for_input);
-            }
-        });
         
-        // Start heartbeat
-        this.startHeartbeat();
         
         // Socket.IO reconnection events for exponential backoff
         this.socket.on('reconnect_attempt', (attemptNumber) => {
@@ -640,34 +471,6 @@ class VoiceClient {
         });
     }
     
-    startHeartbeat() {
-        // Clear existing interval if any
-        if (this.heartbeatInterval) {
-            clearInterval(this.heartbeatInterval);
-        }
-        
-        // Send ping every 30 seconds
-        this.heartbeatInterval = setInterval(() => {
-            if (this.isConnected) {
-                this.socket.emit('ping');
-                this.log('Heartbeat ping sent');
-                
-                // Check if we've received a pong recently
-                const timeSinceLastPong = Date.now() - this.lastPongTime;
-                if (timeSinceLastPong > 60000) { // 1 minute timeout
-                    this.log('WARNING: No pong received for 60 seconds');
-                    this.updateStatus('Connection may be stale');
-                }
-            }
-        }, 30000);
-    }
-    
-    stopHeartbeat() {
-        if (this.heartbeatInterval) {
-            clearInterval(this.heartbeatInterval);
-            this.heartbeatInterval = null;
-        }
-    }
 
     startRecording() {
         if (!this.isConnected || !this.mediaRecorder || this.isRecording) {
@@ -876,10 +679,7 @@ class VoiceClient {
     }
 
     async playAudioResponse(audioData, format = 'mp3') {
-        // Handle both base64 string (legacy) and binary blob data
-        if (typeof audioData === 'string') {
-            this.log(`Processing audio response - format: ${format}, base64 length: ${audioData.length}`);
-        } else if (audioData instanceof Blob) {
+        if (audioData instanceof Blob) {
             this.log(`Processing binary audio response - format: ${format}, blob size: ${audioData.size} bytes`);
         } else {
             this.log(`Processing binary audio response - format: ${format}, data length: ${audioData.length} bytes`);
@@ -1080,57 +880,14 @@ class VoiceClient {
         }
     }
 
-    displayTranscription(text) {
-        const transcriptionEl = document.getElementById('currentTranscription');
-        transcriptionEl.innerHTML = `<strong>You:</strong> ${text}`;
-        transcriptionEl.style.display = 'block';
-    }
 
-    displayAssistantResponse(text) {
-        const responseEl = document.getElementById('currentResponse');
-        responseEl.innerHTML = `<strong>Assistant:</strong> ${text}`;
-        responseEl.style.display = 'block';
-        
-        // Add to conversation history
-        this.addToConversationHistory(
-            document.getElementById('currentTranscription').textContent.replace('You: ', ''),
-            text
-        );
-        
-        // Clear current interaction after delay
-        setTimeout(() => {
-            document.getElementById('currentTranscription').style.display = 'none';
-            document.getElementById('currentResponse').style.display = 'none';
-        }, 5000);
-    }
-
-    addToConversationHistory(userMessage, assistantMessage) {
-        const historyEl = document.getElementById('conversationHistory');
-        
-        const messageEl = document.createElement('div');
-        messageEl.className = 'conversation-turn';
-        messageEl.innerHTML = `
-            <div class="user-message">
-                <strong>You:</strong> ${userMessage}
-            </div>
-            <div class="assistant-message">
-                <strong>Assistant:</strong> ${assistantMessage}
-            </div>
-            <div class="timestamp">${new Date().toLocaleTimeString()}</div>
-        `;
-        
-        historyEl.appendChild(messageEl);
-        historyEl.scrollTop = historyEl.scrollHeight;
-    }
-
-    clearConversation() {
+    clearConversationLocal() {
+        // Clear conversation locally without server interaction
         document.getElementById('conversationHistory').innerHTML = '';
         document.getElementById('currentTranscription').style.display = 'none';
         document.getElementById('currentResponse').style.display = 'none';
         
-        if (this.socket) {
-            this.socket.emit('clear_conversation');
-        }
+        this.log('Conversation cleared locally');
     }
 
     updateConnectionStatus(connected) {

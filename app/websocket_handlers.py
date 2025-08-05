@@ -24,20 +24,13 @@ WebSocket Events:
         - disconnect: Clean up on disconnection
         - audio_stream: Stream audio chunks
         - stop_recording: Process remaining audio
-        - get_conversation_history: Retrieve chat history
-        - clear_conversation: Clear chat history
-        - ping: Keep connection alive
         - restore_session: Restore previous session
     
     Server → Client:
         - connected: Connection acknowledgment with config
-        - audio_received: Audio chunk acknowledgment
-        - transcription: STT result
-        - assistant_response: LLM response
         - audio_response: TTS audio chunks
-        - state_change: Processing state updates
         - error: Error notifications
-        - processing_error: Processing pipeline errors
+        - session_restored: Session restoration status
 """
 
 import logging
@@ -378,8 +371,7 @@ def handle_audio_stream(data: Dict[str, Any]) -> None:
             # Process through the voice pipeline
             voice_processor.process_audio(
                 audio_data=audio_to_process,
-                session_id=session_id,
-                conversation_history=session.get('conversation_history', [])
+                session_id=session_id
             )
             
             # Clear the buffer after processing
@@ -444,8 +436,7 @@ def handle_stop_recording() -> None:
             
             voice_processor.process_audio(
                 audio_data=audio_to_process,
-                session_id=session_id,
-                conversation_history=session.get('conversation_history', [])
+                session_id=session_id
             )
             
             session['audio_buffer'].clear()
@@ -465,207 +456,9 @@ def handle_stop_recording() -> None:
         logger.exception(f"[{session_id}] Error stopping recording: {str(e)}")
         emit('error', {'error': str(e)})
 
-@socketio.on('get_conversation_history')
-def handle_get_conversation_history() -> None:
-    """Retrieve conversation history for the current session.
-    
-    Returns the full conversation history including user inputs
-    and assistant responses for the current session.
-    
-    Emits:
-        conversation_history: Array of conversation messages
-        error: Error message if retrieval fails
-    """
-    session_id: str = request.sid
-    
-    try:
-        session = session_manager.get_session(session_id)
-        if not session:
-            emit('error', {'error': 'Session not found'})
-            return
-        
-        history = session.get('conversation_history', [])
-        emit('conversation_history', {'history': history})
-        
-    except Exception as e:
-        logger.error(f"Error getting conversation history: {str(e)}")
-        emit('error', {'error': str(e)})
 
-@socketio.on('clear_conversation')
-def handle_clear_conversation() -> None:
-    """Clear conversation history for the current session.
-    
-    Removes all conversation history while maintaining the session.
-    This allows users to start fresh without reconnecting.
-    
-    Emits:
-        conversation_cleared: Confirmation of cleared history
-        error: Error message if clearing fails
-    """
-    session_id: str = request.sid
-    
-    try:
-        session = session_manager.get_session(session_id)
-        if session:
-            session['conversation_history'] = []
-            emit('conversation_cleared', {'status': 'cleared'})
-        
-    except Exception as e:
-        logger.error(f"Error clearing conversation: {str(e)}")
-        emit('error', {'error': str(e)})
 
-@socketio.on('text_input')
-def handle_text_input(data: Dict[str, Any]) -> None:
-    """Handle direct text input from client (bypassing STT).
-    
-    Allows clients to send text directly to the LLM without
-    going through speech-to-text. Useful for testing or when
-    audio input is not available.
-    
-    Args:
-        data: Dictionary containing:
-            - text: The input text to process
-            - requestId: Optional request identifier
-    
-    Emits:
-        transcription: Echo of the input text
-        assistant_response: LLM response
-        audio_response: TTS audio if enabled
-        error: Error message if processing fails
-    """
-    session_id: str = request.sid
-    
-    try:
-        text_input: str = data.get('text', '').strip()
-        request_id: Optional[str] = data.get('requestId', None)
-        
-        if not text_input:
-            emit('error', {'error': 'No text provided'})
-            return
-            
-        logger.info(f"[{session_id}] Received text input: {text_input[:100]}...")
-        
-        # Get session
-        session = session_manager.get_session(session_id)
-        if not session:
-            logger.error(f"[{session_id}] Session not found")
-            emit('error', {'error': 'Session not found'})
-            return
-        
-        # Emit transcription event to mirror audio flow
-        emit('transcription', {
-            'text': text_input,
-            'timestamp': str(int(time.time() * 1000)),
-            'source': 'text_input'
-        })
-        
-        # Update state
-        emit('state_change', {
-            'state': 'processing_llm',
-            'ready_for_input': False,
-            'message': 'Processing with language model...'
-        })
-        
-        # Process through voice pipeline (skipping STT)
-        conversation_history = session.get('conversation_history', [])
-        
-        # Call LLM service directly
-        from .llm_service import LLMService
-        from .speech_service import SpeechService
-        
-        llm_service = LLMService()
-        speech_service = SpeechService()
-        
-        try:
-            # Get LLM response
-            llm_response = llm_service.generate_response_sync(text_input, conversation_history)
-            
-            if not llm_response:
-                raise ValueError("Failed to generate LLM response")
-            
-            # Update conversation history
-            conversation_history.append({"role": "user", "content": text_input})
-            conversation_history.append({"role": "assistant", "content": llm_response})
-            session['conversation_history'] = conversation_history
-            session_manager.update_session(session_id, session)
-            
-            # Emit LLM response
-            emit('assistant_response', {
-                'text': llm_response,
-                'timestamp': str(int(time.time() * 1000))
-            })
-            
-            # Update state for TTS
-            emit('state_change', {
-                'state': 'processing_tts',
-                'ready_for_input': False,
-                'message': 'Converting text to speech...'
-            })
-            
-            # Generate TTS
-            audio_data = speech_service.text_to_speech_sync(llm_response)
-            
-            if audio_data:
-                # Send binary audio data directly
-                emit('audio_response', {
-                    'audio': audio_data,  # Send binary data directly
-                    'format': 'mp3',
-                    'chunk_size': len(audio_data),
-                    'timestamp': int(time.time() * 1000)
-                })
-            
-            # Mark as complete
-            emit('state_change', {
-                'state': 'pending',
-                'ready_for_input': True,
-                'message': 'Ready for new input'
-            })
-            
-        except Exception as e:
-            logger.exception(f"[{session_id}] Error in text processing pipeline: {str(e)}")
-            
-            # Determine error type
-            error_details = {
-                'message': str(e),
-                'type': 'text_processing_error',
-                'stage': 'unknown'
-            }
-            
-            # Try to identify the stage
-            if 'llm' in str(e).lower() or 'bedrock' in str(e).lower():
-                error_details['stage'] = 'llm'
-                error_details['type'] = 'llm_error'
-            elif 'tts' in str(e).lower() or 'speech' in str(e).lower():
-                error_details['stage'] = 'tts'
-                error_details['type'] = 'tts_error'
-            
-            emit('processing_error', {
-                'error': str(e),
-                'error_details': error_details,
-                'state': 'error',
-                'ready_for_input': True,
-                'timestamp': int(time.time() * 1000)
-            })
-            
-    except Exception as e:
-        logger.exception(f"[{session_id}] Error handling text input: {str(e)}")
-        emit('error', {'error': str(e)})
 
-@socketio.on('ping')
-def handle_ping() -> None:
-    """Handle ping request for keeping WebSocket connection alive.
-    
-    Responds with a pong message to prevent connection timeout.
-    This is particularly important for long-lived connections
-    that may have periods of inactivity.
-    
-    Emits:
-        pong: Response with current timestamp
-    """
-    session_id = request.sid
-    timestamp = int(time.time() * 1000)
-    logger.debug(f"[{session_id}] Received ping, sending pong with timestamp: {timestamp}")
-    emit('pong', {'timestamp': timestamp})
 
 @socketio.on('restore_session')
 def handle_restore_session(data: Dict[str, Any]) -> None:
@@ -693,11 +486,9 @@ def handle_restore_session(data: Dict[str, Any]) -> None:
                 # Copy conversation history from old session
                 new_session = session_manager.get_session(session_id)
                 if new_session:
-                    new_session['conversation_history'] = old_session.get('conversation_history', [])
-                    logger.info(f"[{session_id}] Restored conversation history from {previous_session_id}")
+                    logger.info(f"[{session_id}] Restored session from {previous_session_id}")
                     emit('session_restored', {
-                        'status': 'restored',
-                        'historyCount': len(new_session['conversation_history'])
+                        'status': 'restored'
                     })
                     return
         
@@ -712,67 +503,33 @@ def on_transcription_complete(session_id: str, transcription: str) -> None:
     """Handle completion of speech-to-text transcription.
     
     Called by VoiceProcessor when Whisper completes transcription.
-    Updates session state and notifies client of the transcribed text.
+    Updates session state internally.
     
     Args:
         session_id: Unique session identifier
         transcription: Transcribed text from audio
-    
-    Emits:
-        transcription: The transcribed text with timestamp
-        state_change: Update to 'processing_llm' state
     """
     # Update session state
     session: Optional[Dict[str, Any]] = session_manager.get_session(session_id)
     if session:
         session['processing_state'] = 'transcription_complete'
         session_manager.update_session(session_id, session)
-    
-    # Send transcription with state update
-    socketio.emit('transcription', {
-        'text': transcription,
-        'timestamp': str(int(time.time() * 1000))
-    }, to=session_id, namespace='/')
-    
-    # Send state update
-    socketio.emit('state_change', {
-        'state': 'processing_llm',
-        'ready_for_input': False,
-        'message': 'Processing with language model...'
-    }, to=session_id, namespace='/')
 
 def on_llm_response(session_id: str, response: str) -> None:
     """Handle completion of LLM response generation.
     
     Called by VoiceProcessor when Bedrock Claude completes response.
-    Updates session state and sends the response text to client.
+    Updates session state internally.
     
     Args:
         session_id: Unique session identifier
         response: Generated text response from LLM
-    
-    Emits:
-        assistant_response: The LLM response text
-        state_change: Update to 'processing_tts' state
     """
     # Update session state
     session: Optional[Dict[str, Any]] = session_manager.get_session(session_id)
     if session:
         session['processing_state'] = 'llm_complete'
         session_manager.update_session(session_id, session)
-    
-    # Send LLM response
-    socketio.emit('assistant_response', {
-        'text': response,
-        'timestamp': str(int(time.time() * 1000))
-    }, to=session_id, namespace='/')
-    
-    # Send state update
-    socketio.emit('state_change', {
-        'state': 'processing_tts',
-        'ready_for_input': False,
-        'message': 'Converting text to speech...'
-    }, to=session_id, namespace='/')
 
 def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
     """Handle text-to-speech audio chunk delivery.
@@ -824,13 +581,6 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
                 session['processing_state'] = 'complete'
                 session_manager.update_session(session_id, session)
             
-            # Send final state update
-            socketio.emit('state_change', {
-                'state': 'pending',
-                'ready_for_input': True,
-                'message': 'Ready for new voice input'
-            }, to=session_id, namespace='/')
-            
             return
         
         # Send binary audio chunk directly (continuous MP3 byte stream)
@@ -852,11 +602,8 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
         logger.error(f"[{session_id}] Error emitting audio: {str(e)}")
         # Try to notify client of error if still connected
         try:
-            socketio.emit('processing_error', {
-                'error': f'Failed to send audio: {str(e)}',
-                'state': 'error',
-                'ready_for_input': True,
-                'timestamp': int(time.time() * 1000)
+            socketio.emit('error', {
+                'error': f'Failed to send audio: {str(e)}'
             }, to=session_id)
         except:
             pass
@@ -865,16 +612,14 @@ def on_processing_error(session_id: str, error_info: Any) -> None:
     """Handle errors in the voice processing pipeline.
     
     Called by VoiceProcessor when any step in the pipeline fails.
-    Updates session state, logs the error, and notifies the client
-    while ensuring the system returns to a ready state.
+    Updates session state, logs the error, and notifies the client.
     
     Args:
         session_id: Unique session identifier
         error_info: Either error string or detailed error dictionary
     
     Emits:
-        processing_error: Detailed error information
-        state_change: Reset to 'pending' state for recovery
+        error: Error message to client
     """
     # Handle both string and dict error formats
     if isinstance(error_info, dict):
@@ -909,25 +654,9 @@ def on_processing_error(session_id: str, error_info: Any) -> None:
     elif error_type == 'tts_error':
         user_message = f"Failed to convert text to speech: {error_message}"
     
-    # Send detailed error state to client
-    socketio.emit('processing_error', {
-        'error': user_message,
-        'error_details': {
-            'type': error_type,
-            'stage': error_stage,
-            'service': error_service,
-            'original_message': error_message
-        },
-        'state': 'error',
-        'ready_for_input': True,  # Client can send new input
-        'timestamp': int(time.time() * 1000)
-    }, to=session_id, namespace='/')
-    
-    # Reset session to pending state after error
-    socketio.emit('state_change', {
-        'state': 'pending',
-        'ready_for_input': True,
-        'message': 'Ready for new voice input after error'
+    # Send error to client
+    socketio.emit('error', {
+        'error': user_message
     }, to=session_id, namespace='/')
 
 # Register callbacks with voice processor
