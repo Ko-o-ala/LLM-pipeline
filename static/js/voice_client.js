@@ -262,7 +262,25 @@ class VoiceClient {
         
         // Add catch-all event listener FIRST before any other listeners
         this.socket.onAny((eventName, ...args) => {
-            console.log(`[CATCH-ALL] Received event: ${eventName}`, args);
+            const timestamp = new Date().toISOString();
+            console.log(`[CATCH-ALL ${timestamp}] Event: ${eventName}, Args count: ${args.length}`);
+            
+            // Special handling for audio_response to debug
+            if (eventName === 'audio_response') {
+                console.log('[CATCH-ALL] audio_response received!');
+                if (args[0]) {
+                    const data = args[0];
+                    console.log('[CATCH-ALL] audio_response keys:', Object.keys(data));
+                    console.log('[CATCH-ALL] audio_response chunk_type:', data.chunk_type);
+                    console.log('[CATCH-ALL] audio_response chunk_size:', data.chunk_size);
+                    console.log('[CATCH-ALL] audio_response has audio:', !!data.audio);
+                    if (data.audio) {
+                        console.log('[CATCH-ALL] audio type:', typeof data.audio);
+                        console.log('[CATCH-ALL] audio size:', data.audio.byteLength || data.audio.length || 'unknown');
+                    }
+                }
+            }
+            
             this.log(`CATCH-ALL EVENT: ${eventName} with ${args.length} args`);
         });
         
@@ -273,6 +291,13 @@ class VoiceClient {
                 console.log('[ONEVENT] Incoming packet:', packet);
                 originalOnevent.call(this, packet);
             };
+        }
+        
+        // Also monitor raw messages if possible
+        if (this.socket.io && this.socket.io.engine) {
+            this.socket.io.engine.on('message', (data) => {
+                console.log('[RAW MESSAGE] Received:', typeof data, data.slice ? data.slice(0, 100) : data);
+            });
         }
         
         this.socket.on('connect', () => {
@@ -398,7 +423,20 @@ class VoiceClient {
             // Log all server input comprehensively
             this.logServerInput('audio_response', data);
             
+            console.log('[AUDIO_RESPONSE] Event received at:', new Date().toISOString());
+            console.log('[AUDIO_RESPONSE] Data keys:', Object.keys(data));
+            console.log('[AUDIO_RESPONSE] Data type:', typeof data);
+            
             this.log('Received audio_response event');
+            
+            // Log chunk details if present
+            if (data.is_chunk) {
+                console.log(`[AUDIO_RESPONSE] Chunk type: ${data.chunk_type}, size: ${data.chunk_size}, index: ${data.chunk_index || 'N/A'}`);
+                
+                if (data.audio) {
+                    console.log(`[AUDIO_RESPONSE] Audio data type: ${typeof data.audio}, size: ${data.audio.byteLength || data.audio.length || 'unknown'}`);
+                }
+            }
             
             // Handle different chunk types
             if (data.is_chunk && data.chunk_type) {
@@ -469,6 +507,42 @@ class VoiceClient {
             this.log(`Reconnected successfully after ${attemptNumber} attempts`);
             this.showMessage('Connection restored', 'success');
         });
+        
+        // Test response handler for debugging binary transmission
+        this.socket.on('test_response', (data) => {
+            console.log('[TEST_RESPONSE] Received test:', data.test, 'size:', data.size);
+            if (data.data) {
+                console.log('[TEST_RESPONSE] Data type:', typeof data.data);
+                console.log('[TEST_RESPONSE] Data size:', data.data.byteLength || data.data.length || 'unknown');
+                console.log('[TEST_RESPONSE] Test', data.test, 'SUCCESS');
+            } else {
+                console.log('[TEST_RESPONSE] Test', data.test, 'FAILED - no data received');
+            }
+        });
+        
+        // Ping flush handler to clear buffers
+        this.socket.on('ping_flush', (data) => {
+            console.log('[PING_FLUSH] Connection flush received at:', data.timestamp);
+            
+            // Clear any pending audio processing
+            this.isReceivingStream = false;
+            this.audioStreamChunks = [];
+            this.receivedChunkCount = 0;
+            
+            // Send acknowledgment
+            this.socket.emit('pong_flush', { timestamp: data.timestamp });
+        });
+    }
+    
+    // Add test method for binary transmission
+    testBinaryTransmission() {
+        if (!this.isConnected) {
+            console.log('Cannot test - not connected');
+            return;
+        }
+        
+        console.log('Starting binary transmission test...');
+        this.socket.emit('test_binary');
     }
     
 
@@ -1240,28 +1314,102 @@ class VoiceClient {
          * Accumulates byte chunks and reconstructs complete MP3 for playback.
          */
         
+        // Handle stream start signal
+        if (data.chunk_type === 'stream_start') {
+            this.log(`Stream starting - expecting ${data.chunk_count} chunks, total size: ${data.total_size} bytes`);
+            console.log('[STREAM_START] Preparing for audio stream reception');
+            
+            // Clear any existing stream data
+            this.isReceivingStream = true;
+            this.audioStreamChunks = [];
+            this.expectedChunkCount = data.chunk_count;
+            this.expectedTotalSize = data.total_size;
+            this.receivedChunkCount = 0;
+            
+            // Clear audio queue to prevent overlap
+            this.clearAudioQueue();
+            
+            return;
+        }
+        
         if (data.chunk_type === 'stream_complete') {
             // Stream completion signal
-            this.log('Received stream completion signal');
+            this.log(`Received stream completion signal after ${this.receivedChunkCount} chunks`);
+            console.log('[STREAM_COMPLETE] All chunks received, finalizing audio');
             this.finalizeAudioStream();
             return;
         }
         
-        if (data.chunk_type === 'mp3_bytes') {
-            // MP3 byte chunk - accumulate for reconstruction
+        if (data.chunk_type === 'mp3_bytes' || data.chunk_type === 'mp3_base64') {
+            // MP3 chunk - either binary or base64 encoded
             if (!this.isReceivingStream) {
-                this.log('Starting new audio stream reconstruction');
+                this.log('WARNING: Received chunk without stream_start signal');
                 this.isReceivingStream = true;
                 this.audioStreamChunks = [];
             }
             
-            this.log(`Accumulating MP3 chunk: ${data.chunk_size} bytes (total chunks: ${this.audioStreamChunks.length + 1})`);
-            this.audioStreamChunks.push(data.audio);
+            this.receivedChunkCount++;
+            this.log(`Chunk ${this.receivedChunkCount}/${this.expectedChunkCount || '?'}: ${data.chunk_size} bytes (${data.chunk_type})`);
+            console.log(`[CHUNK] ${this.receivedChunkCount}: ${data.chunk_size} bytes, type: ${data.chunk_type}`);
+            
+            // Handle base64 encoded chunks
+            if (data.chunk_type === 'mp3_base64' && data.encoding === 'base64') {
+                try {
+                    // Decode base64 to binary
+                    const binaryString = atob(data.audio);
+                    const bytes = new Uint8Array(binaryString.length);
+                    for (let i = 0; i < binaryString.length; i++) {
+                        bytes[i] = binaryString.charCodeAt(i);
+                    }
+                    this.audioStreamChunks.push(bytes);
+                    console.log(`[CHUNK] Decoded base64 chunk: ${bytes.length} bytes`);
+                } catch (e) {
+                    console.error(`[CHUNK] Failed to decode base64: ${e.message}`);
+                    this.log(`ERROR: Failed to decode base64 chunk ${this.receivedChunkCount}`);
+                }
+            } else {
+                // Binary chunk
+                this.audioStreamChunks.push(data.audio);
+            }
+            
+            // Show progress
+            if (this.expectedChunkCount && this.receivedChunkCount % 10 === 0) {
+                const progress = (this.receivedChunkCount / this.expectedChunkCount * 100).toFixed(1);
+                this.log(`Progress: ${progress}% (${this.receivedChunkCount}/${this.expectedChunkCount})`);
+            }
             
             return;
         }
         
         this.log(`Unknown chunk type: ${data.chunk_type}`);
+    }
+    
+    clearAudioQueue() {
+        /**
+         * Clear the audio queue and stop any playing audio.
+         */
+        this.log('Clearing audio queue');
+        
+        // Stop current audio
+        const audioPlayer = document.getElementById('audioPlayer');
+        if (audioPlayer) {
+            audioPlayer.pause();
+            audioPlayer.src = '';
+        }
+        
+        // Clear queue
+        this.audioQueue = [];
+        this.isPlayingAudio = false;
+        
+        // Clean up URLs
+        this.audioUrls.forEach(url => {
+            try {
+                URL.revokeObjectURL(url);
+            } catch (e) {
+                // Ignore
+            }
+        });
+        this.audioUrls.clear();
     }
     
     async finalizeAudioStream() {
@@ -1399,4 +1547,12 @@ function closeHelpModal() {
 // Initialize voice client when page loads
 document.addEventListener('DOMContentLoaded', () => {
     window.voiceClient = new VoiceClient();
+    
+    // Add global test functions for debugging
+    window.testBinary = () => window.voiceClient.testBinaryTransmission();
+    
+    console.log('Voice client initialized. Test commands available:');
+    console.log('  window.testBinary() - Test binary data transmission');
+    console.log('  window.checkSocketState() - Check socket connection state');
+    console.log('  window.forceReconnect() - Force reconnect to server');
 });

@@ -100,11 +100,13 @@ def create_app(config_name='default'):
     socketio.init_app(app,
                       cors_allowed_origins=cors_origins,
                       async_mode='eventlet',
-                      max_http_buffer_size=10 * 1024 * 1024,  # 10MB buffer for audio data
+                      max_http_buffer_size=app.config['MAX_CONTENT_LENGTH'],
                       ping_timeout=60,
                       ping_interval=25,
                       logger=True,
                       engineio_logger=True)
+
+    logger.info(f"Socket.IO max HTTP buffer size: {app.config['MAX_CONTENT_LENGTH']} bytes")
 
     # Register blueprints/routes
     from .main import main_bp

@@ -79,8 +79,7 @@ class VoiceProcessor:
         self.speech_service: SpeechService = SpeechService()
         self.llm_service: LLMService = LLMService()
         self.session_manager: Optional[SessionManager] = session_manager
-        self.executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=3)
-        
+
         # Callback functions for pipeline stages
         self.on_transcription: Optional[Callable[[str, str], None]] = None
         self.on_llm_response: Optional[Callable[[str, str], None]] = None
@@ -120,13 +119,14 @@ class VoiceProcessor:
         """
         # Submit to thread pool for eventlet compatibility
         # This prevents blocking the main event loop
-        self.executor.submit(
+        from . import socketio
+        socketio.start_background_task(
             self._process_audio_sync,
             audio_data,
             session_id,
             language
         )
-    
+
     def _process_audio_sync(
         self,
         audio_data: bytes,
@@ -203,6 +203,7 @@ class VoiceProcessor:
             if audio_data and self.on_tts_audio:
                 # Trigger TTS callback to stream audio to client
                 self.on_tts_audio(session_id, audio_data)
+            self.on_tts_audio(session_id, b'')  # Send empty bytes to indicate end of stream
             
             logger.info(f"Voice processing complete for session {session_id}")
             
@@ -393,81 +394,7 @@ class VoiceProcessor:
             bool: True if session is currently being processed
         """
         return session_id in self.active_sessions
-    
-    async def process_text_input(
-        self,
-        text: str,
-        session_id: str
-    ) -> None:
-        """Process text input directly without speech recognition.
-        
-        This method allows text-based interaction, skipping the STT stage.
-        Useful for:
-        - Text chat interfaces
-        - Testing and debugging
-        - Accessibility features
-        - Hybrid voice/text interfaces
-        
-        The processing flow is:
-        1. Text → LLM → Response Text
-        2. Response Text → TTS → Audio (optional)
-        
-        Args:
-            text: User's text input
-            session_id: Session identifier for tracking
-        
-        Note:
-            Currently uses async methods but runs in eventlet context.
-            Future versions should properly await these calls.
-        """
-        try:
-            # Track session as active
-            self.active_sessions.add(session_id)
-            
-            # Skip STT, go directly to LLM
-            logger.info(f"Processing text input for session {session_id}: {text[:50]}...")
-            
-            # LLM Processing
-            response_text = await self.llm_service.generate_response(
-                prompt=text
-            )
-            
-            if not response_text:
-                raise ValueError("Failed to generate LLM response")
-            
-            # Notify LLM response
-            if self.on_llm_response:
-                self.on_llm_response(session_id, response_text)
-            
-            
-            # TTS with continuous byte streaming
-            logger.debug(f"[{session_id}] Starting TTS byte streaming for text input")
-            chunk_count = 0
-            async for audio_chunk in self.speech_service.text_to_speech_stream(response_text, chunk_size=8192):
-                if audio_chunk and self.on_tts_audio:
-                    chunk_count += 1
-                    logger.debug(f"[{session_id}] Text input TTS chunk {chunk_count}: {len(audio_chunk)} bytes")
-                    self.on_tts_audio(session_id, audio_chunk)
-            
-            logger.info(f"[{session_id}] Text input TTS streaming complete: {chunk_count} chunks")
-            
-            # Signal completion for text input TTS
-            if self.on_tts_audio and chunk_count > 0:
-                self.on_tts_audio(session_id, b'')  # Empty bytes indicates stream end
-            
-        except Exception as e:
-            logger.error(f"Error processing text input: {str(e)}")
-            error_details = {
-                'message': str(e),
-                'type': 'text_processing_error',
-                'stage': 'text_input'
-            }
-            if self.on_error:
-                self.on_error(session_id, error_details)
-        
-        finally:
-            self.active_sessions.discard(session_id)
-    
+
     def cancel_processing(self, session_id: str) -> None:
         """Cancel ongoing processing for a session.
         

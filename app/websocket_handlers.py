@@ -294,17 +294,8 @@ def handle_audio_stream(data: Dict[str, Any]) -> None:
         # Log audio data type and size
         logger.debug(f"[{session_id}] Audio data type: {type(audio_data)}, length: {len(audio_data) if audio_data else 0}")
         
-        # Handle both binary data and legacy base64 strings
-        if isinstance(audio_data, str):
-            # Legacy base64 handling
-            try:
-                audio_bytes: bytes = base64.b64decode(audio_data)
-                logger.debug(f"[{session_id}] Decoded base64: {len(audio_data)} chars -> {len(audio_bytes)} bytes")
-            except Exception as e:
-                logger.error(f"[{session_id}] Base64 decode failed: {str(e)}")
-                emit('error', {'error': 'Invalid base64 audio data'})
-                return
-        elif isinstance(audio_data, bytes):
+        # Handle audio data based on type
+        if isinstance(audio_data, bytes):
             # Direct binary data
             audio_bytes = audio_data
             logger.debug(f"[{session_id}] Received binary data: {len(audio_bytes)} bytes")
@@ -460,6 +451,68 @@ def handle_stop_recording() -> None:
 
 
 
+@socketio.on('test_binary')
+def handle_test_binary() -> None:
+    """Test binary data transmission to diagnose audio issues."""
+    session_id: str = request.sid
+    
+    try:
+        logger.info(f"[{session_id}] Testing binary data transmission")
+        
+        # Test 1: Small binary data
+        small_data = b'Hello World' * 100  # ~1KB
+        logger.info(f"[{session_id}] Sending small test data: {len(small_data)} bytes")
+        
+        socketio.emit('test_response', {
+            'test': 'small',
+            'data': small_data,
+            'size': len(small_data)
+        }, room=session_id, namespace='/')
+        
+        time.sleep(0.1)
+        
+        # Test 2: Medium binary data
+        medium_data = b'Test Data' * 1000  # ~9KB
+        logger.info(f"[{session_id}] Sending medium test data: {len(medium_data)} bytes")
+        
+        socketio.emit('test_response', {
+            'test': 'medium',
+            'data': medium_data,
+            'size': len(medium_data)
+        }, room=session_id, namespace='/')
+        
+        time.sleep(0.1)
+        
+        # Test 3: Large binary data (similar to audio size)
+        large_data = b'Xd' * 3000000  # ~6MB
+        logger.info(f"[{session_id}] Sending large test data: {len(large_data)} bytes")
+        
+        socketio.emit('test_response', {
+            'test': 'large',
+            'data': large_data,
+            'size': len(large_data)
+        }, room=session_id, namespace='/')
+        
+        time.sleep(0.1)
+        
+        # Test 4: Base64 encoded data (alternative approach)
+        import base64
+        base64_data = base64.b64encode(b'Base64 Test' * 1000).decode('utf-8')
+        logger.info(f"[{session_id}] Sending base64 test data: {len(base64_data)} chars")
+        
+        socketio.emit('test_response', {
+            'test': 'base64',
+            'data': base64_data,
+            'size': len(base64_data),
+            'encoding': 'base64'
+        }, room=session_id, namespace='/')
+        
+        logger.info(f"[{session_id}] Binary transmission test complete")
+        
+    except Exception as e:
+        logger.error(f"[{session_id}] Binary test error: {str(e)}", exc_info=True)
+        emit('error', {'error': f'Binary test failed: {str(e)}'})
+
 @socketio.on('restore_session')
 def handle_restore_session(data: Dict[str, Any]) -> None:
     """Handle session restoration request from client.
@@ -531,17 +584,27 @@ def on_llm_response(session_id: str, response: str) -> None:
         session['processing_state'] = 'llm_complete'
         session_manager.update_session(session_id, session)
 
+def flush_client_connection(session_id: str) -> None:
+    """Flush and reset client connection to clear any buffered data."""
+    try:
+        # Send a ping to flush the connection
+        socketio.emit('ping_flush', {'timestamp': int(time.time() * 1000)}, room=session_id, namespace='/')
+        time.sleep(0.05)  # Give time for flush
+        logger.debug(f"[{session_id}] Connection flushed")
+    except Exception as e:
+        logger.error(f"[{session_id}] Error flushing connection: {str(e)}")
+
 def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
     """Handle text-to-speech audio chunk delivery.
-    
+
     Called by VoiceProcessor when OpenAI TTS generates audio byte chunks.
     These are continuous MP3 byte chunks that the client will reconstruct
     into a complete audio stream for smooth playback.
-    
+
     Args:
         session_id: Unique session identifier
         audio_chunk: Raw MP3 byte chunk (part of continuous stream)
-    
+
     Emits:
         audio_response: Binary audio chunk for client reconstruction
         processing_error: Error notification if sending fails
@@ -553,17 +616,17 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
         for namespace in socketio.server.manager.get_namespaces():
             if session_id in socketio.server.manager.rooms.get(namespace, {}).get(session_id, []):
                 active_sessions.append(namespace)
-        
+
         if not active_sessions:
             logger.warning(f"[{session_id}] Session no longer connected, skipping audio emission")
             return
-            
+
         logger.debug(f"[{session_id}] Session active in namespaces: {active_sessions}")
-        
+
         # Check for stream completion signal (empty bytes)
         if len(audio_chunk) == 0:
             logger.info(f"[{session_id}] TTS stream complete - sending completion signal")
-            
+
             # Send completion signal to client
             socketio.emit('audio_response', {
                 'audio': None,  # No audio data
@@ -573,38 +636,104 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
                 'is_chunk': True,
                 'chunk_type': 'stream_complete',  # Signal stream completion
                 'stream_complete': True
-            }, to=session_id)
-            
+            }, room=session_id, namespace='/')
+
             # Update session state to complete
             session = session_manager.get_session(session_id)
             if session:
                 session['processing_state'] = 'complete'
                 session_manager.update_session(session_id, session)
-            
+
             return
-        
-        # Send binary audio chunk directly (continuous MP3 byte stream)
-        logger.debug(f"[{session_id}] Emitting MP3 byte chunk - size: {len(audio_chunk)} bytes")
-        
-        # Use 'to' parameter instead of 'room' for direct emission
+
+        # IMPORTANT: Flush connection before sending audio to clear any corrupted buffers
+        flush_client_connection(session_id)
+
+        # Check if we need to chunk large audio data
+        MAX_CHUNK_SIZE = 8192 # 8KB max chunk size for audio data
+        audio_size = len(audio_chunk)
+
+        # Large audio data - split into smaller chunks
+        logger.info(f"[{session_id}] Received TTS audio chunk - size: {audio_size} bytes")
+
+        # Send a preparation signal first
+        logger.info(f"[{session_id}] Sending stream start signal")
+        try:
+            socketio.emit('audio_response', {
+                'audio': None,
+                'format': 'mp3',
+                'chunk_size': 0,
+                'timestamp': int(time.time() * 1000),
+                'is_chunk': True,
+                'chunk_type': 'stream_start',
+                'total_size': audio_size,
+                'chunk_count': (audio_size + MAX_CHUNK_SIZE - 1) // MAX_CHUNK_SIZE
+            }, room=session_id, namespace='/')
+        except Exception as e:
+            logger.debug(f"[{session_id}] Error sending stream start signal: {str(e)}")
+        else:
+            logger.debug(f"[{session_id}] Stream start signal sent successfully")
+
+        # Wait for client to prepare
+        time.sleep(0.1)  # 100ms to let client prepare
+
+        offset = 0
+        chunk_count = 0
+
+        while offset < audio_size:
+            # Extract chunk
+            chunk_end = min(offset + MAX_CHUNK_SIZE, audio_size)
+            chunk_data = audio_chunk[offset:chunk_end]
+            chunk_count += 1
+
+            logger.debug(f"[{session_id}] Emitting chunk {chunk_count} - offset: {offset}, size: {len(chunk_data)} bytes")
+
+            # Send chunk with proper metadata==
+            emit_data = {
+                'audio': chunk_data,  # Raw MP3 bytes
+                'format': 'mp3',
+                'chunk_size': len(chunk_data),
+                'timestamp': int(time.time() * 1000),
+                'is_chunk': True,
+                'chunk_type': 'mp3_bytes',
+                'chunk_index': chunk_count,
+                'total_size': audio_size
+            }
+
+            # Emit the chunk
+            socketio.emit('audio_response', emit_data, room=session_id, namespace='/')
+
+            # INCREASED DELAY to prevent overwhelming the client
+            time.sleep(0.02)  # 20ms delay between chunks (was 1ms)
+
+            # Every 10 chunks, wait longer to let client process
+            if chunk_count % 10 == 0:
+                logger.debug(f"[{session_id}] Pausing after {chunk_count} chunks")
+                time.sleep(0.1)  # 100ms pause every 10 chunks
+
+            offset = chunk_end
+
+        logger.info(f"[{session_id}] Sent {chunk_count} chunks for {audio_size} bytes of audio")
+
+        # Send completion signal after all chunks with longer delay
+        time.sleep(0.1)  # 100ms delay before completion signal
         socketio.emit('audio_response', {
-            'audio': audio_chunk,  # Raw MP3 bytes (part of continuous stream)
+            'audio': None,
             'format': 'mp3',
-            'chunk_size': len(audio_chunk),
+            'chunk_size': 0,
             'timestamp': int(time.time() * 1000),
-            'is_chunk': True,  # Indicate this is part of continuous stream
-            'chunk_type': 'mp3_bytes'  # Specify chunk type for client handling
-        }, to=session_id)
-        
-        logger.debug(f"[{session_id}] MP3 byte chunk emitted successfully")
-        
+            'is_chunk': True,
+            'chunk_type': 'stream_complete',
+            'stream_complete': True
+        }, room=session_id, namespace='/')
+
     except Exception as e:
-        logger.error(f"[{session_id}] Error emitting audio: {str(e)}")
+        logger.error(f"[{session_id}] Error emitting audio: {str(e)}", exc_info=True)
         # Try to notify client of error if still connected
         try:
             socketio.emit('error', {
                 'error': f'Failed to send audio: {str(e)}'
-            }, to=session_id)
+            }, room=session_id, namespace='/')
         except:
             pass
 
@@ -657,7 +786,7 @@ def on_processing_error(session_id: str, error_info: Any) -> None:
     # Send error to client
     socketio.emit('error', {
         'error': user_message
-    }, to=session_id, namespace='/')
+    }, room=session_id, namespace='/')
 
 # Register callbacks with voice processor
 # These callbacks are invoked asynchronously as the voice processing

@@ -164,5 +164,11 @@ node_modules/
 templates/.webassets-cache/
 
 # claude
-CLAUDE.md
 .claude/
+
+
+# Ignore all .md files
+*.md
+
+# But keep README.md
+!README.md
