@@ -54,15 +54,10 @@ class Config:
     - CORS: Cross-origin resource sharing settings
     """
     # Flask Configuration
-    SECRET_KEY: str = os.getenv('SECRET_KEY', 'dev-secret-key')  # Secret key for session encryption
     FLASK_ENV: str = os.getenv('FLASK_ENV', 'development')  # Flask environment (development/production)
+    SECRET_KEY: str = os.getenv('SECRET_KEY', 'dev-secret-key')  # Secret key for session encryption
     DEBUG: bool = os.getenv('FLASK_DEBUG', 'False').lower() == 'true'  # Enable Flask debug mode
-    
-    # Server Configuration
-    HOST: str = os.getenv('SERVER_HOST', '0.0.0.0')  # Server bind address (0.0.0.0 for all interfaces)
-    PORT: int = int(os.getenv('SERVER_PORT', 5000))  # Server port number
-    MAX_CONTENT_LENGTH: int = int(os.getenv('MAX_CONTENT_LENGTH', 10 * 1024 * 1024))  # Maximum request size in bytes (default: 10MB)
-    
+
     # AWS Configuration
     AWS_ACCESS_KEY_ID: Optional[str] = os.getenv('AWS_ACCESS_KEY_ID')  # AWS access key for authentication
     AWS_SECRET_ACCESS_KEY: Optional[str] = os.getenv('AWS_SECRET_ACCESS_KEY')  # AWS secret key for authentication
@@ -77,13 +72,18 @@ class Config:
     # OpenAI Configuration
     OPENAI_API_KEY: Optional[str] = os.getenv('OPENAI_API_KEY')  # OpenAI API key for STT/TTS services
     OPENAI_TTS_MODEL: str = os.getenv('OPENAI_TTS_MODEL', 'tts-1')  # Text-to-speech model (tts-1 or tts-1-hd)
-    OPENAI_TTS_VOICE: str = os.getenv('OPENAI_TTS_VOICE', 'alloy')  # TTS voice (alloy, echo, fable, onyx, nova, shimmer)
+    OPENAI_TTS_VOICE: str = os.getenv('OPENAI_TTS_VOICE', 'onyx')  # TTS voice (alloy, echo, fable, onyx, nova, shimmer)
     OPENAI_WHISPER_MODEL: str = os.getenv('OPENAI_WHISPER_MODEL', 'whisper-1')  # Speech-to-text model
+
+    # Server Configuration
+    HOST: str = os.getenv('SERVER_HOST', '0.0.0.0')  # Server bind address (0.0.0.0 for all interfaces)
+    PORT: int = int(os.getenv('SERVER_PORT', 5000))  # Server port number
+    MAX_CONTENT_LENGTH: int = int(os.getenv('MAX_CONTENT_LENGTH', 10 * 1024 * 1024))  # Maximum request size in bytes (default: 10MB)
     
     # Redis Configuration
-    REDIS_URL: str = os.getenv('REDIS_URL', 'redis://localhost:6379')  # Redis connection URL
     REDIS_ENABLED: bool = os.getenv('REDIS_ENABLED', 'false').lower() == 'true'  # Enable Redis for session storage (falls back to in-memory if disabled)
-    
+    REDIS_URL: str = os.getenv('REDIS_URL', 'redis://localhost:6379')  # Redis connection URL
+
     # Audio Configuration
     AUDIO_SAMPLE_RATE: int = int(os.getenv('AUDIO_SAMPLE_RATE', 16000))  # Audio sample rate in Hz (must match client)
     AUDIO_CHUNK_SIZE: int = int(os.getenv('AUDIO_CHUNK_SIZE', 4096))  # Size of audio chunks in bytes
@@ -91,8 +91,8 @@ class Config:
     SILENCE_DURATION: float = float(os.getenv('SILENCE_DURATION', 1.5))  # Seconds of silence before processing
     
     # Session Configuration
-    SESSION_TIMEOUT: int = int(os.getenv('SESSION_TIMEOUT', 3600))  # Session expiry in seconds (default: 1 hour)
-    MAX_CONVERSATION_LENGTH: int = int(os.getenv('MAX_CONVERSATION_LENGTH', 20))  # Maximum conversation history length
+    SESSION_TIMEOUT: int = int(os.getenv('SESSION_TIMEOUT', 43200))  # Session expiry in seconds (default: 1 hour)
+    MAX_CONVERSATION_LENGTH: int = int(os.getenv('MAX_CONVERSATION_LENGTH', 30))  # Maximum conversation history length
     
     # CORS Configuration
     CORS_ORIGINS: List[str] = os.getenv('CORS_ORIGINS', '*').split(',')  # Allowed CORS origins (comma-separated)

@@ -133,9 +133,9 @@ class RateLimiter:
         
         return self.max_requests - len(self.requests[session_id])
 
-# Create rate limiter instance (30 audio submissions per minute)
+# Create rate limiter instance (1800 audio segment submissions per minute)
 # This prevents clients from overwhelming the server with audio data
-audio_rate_limiter: RateLimiter = RateLimiter(max_requests=30, time_window=60)
+audio_rate_limiter: RateLimiter = RateLimiter(max_requests=1800, time_window=60)
 
 @socketio.on('connect')
 def handle_connect() -> None:
@@ -551,12 +551,148 @@ def handle_restore_session(data: Dict[str, Any]) -> None:
         logger.error(f"Error restoring session: {str(e)}")
         emit('error', {'error': f'Session restoration failed: {str(e)}'})
 
+@socketio.on('get_conversation_history')
+def handle_get_conversation_history() -> None:
+    """Handle request for conversation history.
+    
+    Retrieves and sends the complete conversation history for the current session.
+    This allows clients to display chat history or restore context after reconnection.
+    
+    Emits:
+        conversation_history: Array of conversation turns with user/assistant messages
+        error: Error message if retrieval fails
+    """
+    session_id: str = request.sid
+    
+    try:
+        # Get session first to maintain compatibility with tests
+        session = session_manager.get_session(session_id)
+        if session:
+            history = session.get('conversation_history', [])
+            emit('conversation_history', {'history': history})
+            logger.debug(f"[{session_id}] Sent conversation history: {len(history)} turns")
+        else:
+            emit('error', {'error': 'Session not found'})
+            logger.warning(f"[{session_id}] Failed to get conversation history - session not found")
+    except Exception as e:
+        logger.error(f"[{session_id}] Error getting conversation history: {str(e)}")
+        emit('error', {'error': f'Failed to get conversation history: {str(e)}'})
+
+@socketio.on('clear_conversation')
+def handle_clear_conversation() -> None:
+    """Handle request to clear conversation history.
+    
+    Clears all conversation history for the current session while preserving
+    other session data. Resets message count to 0.
+    
+    Emits:
+        conversation_cleared: Confirmation that history was cleared
+        error: Error message if clearing fails
+    """
+    session_id: str = request.sid
+    
+    try:
+        # Get session first to maintain compatibility with tests
+        session = session_manager.get_session(session_id)
+        if session:
+            # Clear conversation history directly on session object
+            session['conversation_history'] = []
+            if 'metadata' in session:
+                session['metadata']['message_count'] = 0
+            
+            # Update session
+            session_manager.update_session(session_id, session)
+            
+            emit('conversation_cleared', {'status': 'cleared'})
+            logger.info(f"[{session_id}] Conversation history cleared")
+        else:
+            emit('error', {'error': 'Session not found'})
+            logger.warning(f"[{session_id}] Failed to clear conversation history - session not found")
+    except Exception as e:
+        logger.error(f"[{session_id}] Error clearing conversation history: {str(e)}")
+        emit('error', {'error': f'Failed to clear conversation history: {str(e)}'})
+
+@socketio.on('text_input')
+def handle_text_input(data: Dict[str, Any]) -> None:
+    """Handle direct text input from client (bypasses STT).
+    
+    Processes text directly through the LLM pipeline without speech-to-text.
+    Uses conversation history for context and stores the exchange.
+    
+    Args:
+        data: Dictionary containing:
+            - text: User's text message
+    
+    Emits:
+        assistant_response: Text response from LLM
+        error: Error message if processing fails
+    """
+    session_id: str = request.sid
+    text: Optional[str] = data.get('text')
+    
+    if not text or not text.strip():
+        emit('error', {'error': 'Text input is required'})
+        return
+    
+    try:
+        session = session_manager.get_session(session_id)
+        if not session:
+            emit('error', {'error': 'Session not found'})
+            return
+        
+        # Update session state
+        session['processing_state'] = 'processing_text'
+        session_manager.update_session(session_id, session)
+        
+        # Get conversation history for context
+        history = session_manager.get_conversation_history(session_id)
+        conversation_history = None
+        if history:
+            # Convert to LLM service format
+            conversation_history = []
+            for turn in history:
+                conversation_history.extend([
+                    {'role': 'user', 'content': turn['user']},
+                    {'role': 'assistant', 'content': turn['assistant']}
+                ])
+        
+        # Process through voice processor's LLM service
+        from . import voice_processor
+        if voice_processor and voice_processor.llm_service:
+            response_text = voice_processor.llm_service.generate_response_sync(
+                prompt=text.strip(),
+                conversation_history=conversation_history
+            )
+            
+            if response_text:
+                # Store conversation turn
+                session_manager.add_conversation_turn(session_id, text.strip(), response_text)
+                
+                # Send response to client
+                emit('assistant_response', {'text': response_text})
+                
+                # Update session state
+                session = session_manager.get_session(session_id)
+                if session:
+                    session['processing_state'] = 'complete'
+                    session_manager.update_session(session_id, session)
+                
+                logger.info(f"[{session_id}] Text input processed: '{text[:50]}...' -> '{response_text[:50]}...'")
+            else:
+                emit('error', {'error': 'Failed to generate response'})
+        else:
+            emit('error', {'error': 'LLM service not available'})
+            
+    except Exception as e:
+        logger.error(f"[{session_id}] Error processing text input: {str(e)}")
+        emit('error', {'error': f'Text processing failed: {str(e)}'})
+
 # Callback functions for voice processor
 def on_transcription_complete(session_id: str, transcription: str) -> None:
     """Handle completion of speech-to-text transcription.
     
     Called by VoiceProcessor when Whisper completes transcription.
-    Updates session state internally.
+    Updates session state internally and notifies the client.
     
     Args:
         session_id: Unique session identifier
@@ -567,12 +703,16 @@ def on_transcription_complete(session_id: str, transcription: str) -> None:
     if session:
         session['processing_state'] = 'transcription_complete'
         session_manager.update_session(session_id, session)
+    
+    # Send transcription to client
+    socketio.emit('transcription', {'text': transcription}, room=session_id, namespace='/')
+    logger.debug(f"[{session_id}] Sent transcription to client: {transcription[:50]}...")
 
 def on_llm_response(session_id: str, response: str) -> None:
     """Handle completion of LLM response generation.
     
     Called by VoiceProcessor when Bedrock Claude completes response.
-    Updates session state internally.
+    Updates session state internally and notifies the client.
     
     Args:
         session_id: Unique session identifier
@@ -583,6 +723,10 @@ def on_llm_response(session_id: str, response: str) -> None:
     if session:
         session['processing_state'] = 'llm_complete'
         session_manager.update_session(session_id, session)
+    
+    # Send assistant response to client
+    socketio.emit('assistant_response', {'text': response}, room=session_id, namespace='/')
+    logger.debug(f"[{session_id}] Sent assistant response to client: {response[:50]}...")
 
 def flush_client_connection(session_id: str) -> None:
     """Flush and reset client connection to clear any buffered data."""

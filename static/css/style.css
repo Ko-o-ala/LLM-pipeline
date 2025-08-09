@@ -650,3 +650,110 @@ body {
     transform: none !important;
     box-shadow: none !important;
 }
+
+/* Text input container */
+.text-input-container {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 1rem;
+    padding: 0 1rem;
+}
+
+.text-input-container input {
+    flex: 1;
+    padding: 12px 16px;
+    border: 2px solid rgba(255, 255, 255, 0.2);
+    border-radius: 25px;
+    background: rgba(255, 255, 255, 0.1);
+    color: white;
+    font-size: 16px;
+    outline: none;
+    transition: border-color 0.3s;
+}
+
+.text-input-container input:focus {
+    border-color: var(--primary-color);
+}
+
+.text-input-container input::placeholder {
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.text-input-container button {
+    padding: 12px 16px;
+    border: none;
+    border-radius: 50%;
+    background: var(--primary-color);
+    color: white;
+    cursor: pointer;
+    transition: all 0.3s;
+    width: 48px;
+    height: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.text-input-container button:hover {
+    background: var(--primary-dark);
+    transform: scale(1.05);
+}
+
+/* Enhanced conversation history styles */
+.conversation-history {
+    max-height: 400px;
+    overflow-y: auto;
+    padding: 1rem;
+    background: rgba(255, 255, 255, 0.05);
+    border-radius: 8px;
+    margin-bottom: 1rem;
+}
+
+.conversation-empty {
+    text-align: center;
+    color: rgba(255, 255, 255, 0.6);
+    font-style: italic;
+    padding: 2rem;
+}
+
+.conversation-turn {
+    margin-bottom: 1.5rem;
+    padding: 1rem;
+    background: rgba(255, 255, 255, 0.03);
+    border-radius: 8px;
+    border-left: 3px solid var(--primary-color);
+}
+
+.conversation-message {
+    margin-bottom: 0.5rem;
+}
+
+.conversation-message:last-child {
+    margin-bottom: 0;
+}
+
+.message-role {
+    font-weight: bold;
+    margin-bottom: 0.25rem;
+    font-size: 0.9rem;
+}
+
+.user-message .message-role {
+    color: #4CAF50;
+}
+
+.assistant-message .message-role {
+    color: #2196F3;
+}
+
+.message-text {
+    padding: 0.5rem 0;
+    line-height: 1.5;
+}
+
+.message-timestamp, .conversation-timestamp {
+    font-size: 0.8rem;
+    color: rgba(255, 255, 255, 0.5);
+    text-align: right;
+    margin-top: 0.5rem;
+}

@@ -124,9 +124,9 @@ class VoiceClient {
             document.getElementById('volumeValue').textContent = e.target.value + '%';
         });
 
-        // Clear conversation (local only, no server interaction)
+        // Clear conversation (both local and server)
         document.getElementById('clearButton').addEventListener('click', () => {
-            this.clearConversationLocal();
+            this.clearConversation();
         });
 
         // Settings panel
@@ -181,6 +181,32 @@ class VoiceClient {
                 this.log('Spacebar released - stopping recording');
             }
         });
+        
+        // Text input events
+        const textInput = document.getElementById('textInput');
+        const sendTextButton = document.getElementById('sendTextButton');
+        
+        if (textInput && sendTextButton) {
+            // Send text on button click
+            sendTextButton.addEventListener('click', () => {
+                const text = textInput.value.trim();
+                if (text) {
+                    this.sendTextInput(text);
+                    textInput.value = '';
+                }
+            });
+            
+            // Send text on Enter key
+            textInput.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') {
+                    const text = textInput.value.trim();
+                    if (text) {
+                        this.sendTextInput(text);
+                        textInput.value = '';
+                    }
+                }
+            });
+        }
     }
 
     setupAudioVisualization() {
@@ -352,6 +378,11 @@ class VoiceClient {
                     previousSessionId: this.persistentSessionId 
                 });
             }
+            
+            // Request conversation history after connection
+            setTimeout(() => {
+                this.requestConversationHistory();
+            }, 1000);
         });
         
         this.socket.on('disconnect', () => {
@@ -369,6 +400,14 @@ class VoiceClient {
         this.socket.on('connected', (data) => {
             const previousSessionId = this.sessionId;
             this.sessionId = data.session_id;
+            
+            // Clear any pending timeouts on reconnection
+            if (this.responseTimeouts.size > 0) {
+                this.log(`Clearing ${this.responseTimeouts.size} pending timeouts on reconnection`);
+                this.responseTimeouts.forEach(timeout => clearTimeout(timeout));
+                this.responseTimeouts.clear();
+                this.pendingRequests.clear();
+            }
             
             // Check if this is a new session
             const isNewSession = !previousSessionId || previousSessionId !== this.sessionId;
@@ -422,6 +461,14 @@ class VoiceClient {
         this.socket.on('audio_response', (data) => {
             // Log all server input comprehensively
             this.logServerInput('audio_response', data);
+            
+            // Clear any pending response timeout when we receive audio response
+            if (this.currentRecordingId && this.responseTimeouts.has(this.currentRecordingId)) {
+                clearTimeout(this.responseTimeouts.get(this.currentRecordingId));
+                this.responseTimeouts.delete(this.currentRecordingId);
+                this.pendingRequests.delete(this.currentRecordingId);
+                this.log(`Cleared timeout for recording ${this.currentRecordingId} - audio response received`);
+            }
             
             console.log('[AUDIO_RESPONSE] Event received at:', new Date().toISOString());
             console.log('[AUDIO_RESPONSE] Data keys:', Object.keys(data));
@@ -532,6 +579,28 @@ class VoiceClient {
             // Send acknowledgment
             this.socket.emit('pong_flush', { timestamp: data.timestamp });
         });
+        
+        // Conversation management events
+        this.socket.on('transcription', (data) => {
+            this.logServerInput('transcription', data);
+            this.displayTranscription(data.text);
+        });
+        
+        this.socket.on('assistant_response', (data) => {
+            this.logServerInput('assistant_response', data);
+            this.displayAssistantResponse(data.text);
+        });
+        
+        this.socket.on('conversation_history', (data) => {
+            this.logServerInput('conversation_history', data);
+            this.displayConversationHistory(data.history);
+        });
+        
+        this.socket.on('conversation_cleared', (data) => {
+            this.logServerInput('conversation_cleared', data);
+            this.clearConversationLocal();
+            this.showMessage('Conversation cleared', 'success');
+        });
     }
     
     // Add test method for binary transmission
@@ -555,6 +624,15 @@ class VoiceClient {
             // Stop voice activation
             this.stopRecording();
             return;
+        }
+        
+        // Clear any existing response timeouts when starting new recording
+        // This prevents old timeouts from triggering when user starts a new conversation
+        if (this.responseTimeouts.size > 0) {
+            this.log(`Clearing ${this.responseTimeouts.size} pending response timeouts before new recording`);
+            this.responseTimeouts.forEach(timeout => clearTimeout(timeout));
+            this.responseTimeouts.clear();
+            this.pendingRequests.clear();
         }
 
         this.isRecording = true;
@@ -955,6 +1033,16 @@ class VoiceClient {
     }
 
 
+    clearConversation() {
+        // Clear conversation on both client and server
+        if (this.isConnected) {
+            this.socket.emit('clear_conversation');
+            this.log('Sent clear_conversation request to server');
+        } else {
+            this.clearConversationLocal();
+        }
+    }
+
     clearConversationLocal() {
         // Clear conversation locally without server interaction
         document.getElementById('conversationHistory').innerHTML = '';
@@ -962,6 +1050,153 @@ class VoiceClient {
         document.getElementById('currentResponse').style.display = 'none';
         
         this.log('Conversation cleared locally');
+    }
+    
+    requestConversationHistory() {
+        // Request conversation history from server
+        if (this.isConnected) {
+            this.socket.emit('get_conversation_history');
+            this.log('Requested conversation history from server');
+        }
+    }
+    
+    displayTranscription(text) {
+        // Display live transcription in current interaction area
+        const transcriptionEl = document.getElementById('currentTranscription');
+        if (transcriptionEl) {
+            transcriptionEl.textContent = `You: ${text}`;
+            transcriptionEl.style.display = 'block';
+            this.log(`Displayed transcription: ${text}`);
+        }
+    }
+    
+    displayAssistantResponse(text) {
+        // Display assistant response in current interaction area  
+        const responseEl = document.getElementById('currentResponse');
+        if (responseEl) {
+            responseEl.textContent = `Assistant: ${text}`;
+            responseEl.style.display = 'block';
+            this.log(`Displayed assistant response: ${text.substring(0, 50)}...`);
+        }
+        
+        // Also add to conversation history
+        this.addToConversationDisplay('assistant', text);
+    }
+    
+    displayConversationHistory(history) {
+        // Display complete conversation history from server
+        const historyEl = document.getElementById('conversationHistory');
+        if (!historyEl) return;
+        
+        // Clear existing history
+        historyEl.innerHTML = '';
+        
+        if (!history || history.length === 0) {
+            historyEl.innerHTML = '<div class="conversation-empty">No conversation history</div>';
+            return;
+        }
+        
+        // Add each conversation turn
+        history.forEach((turn, index) => {
+            this.addConversationTurn(turn.user, turn.assistant, turn.timestamp, false);
+        });
+        
+        this.log(`Displayed conversation history: ${history.length} turns`);
+        
+        // Scroll to bottom
+        historyEl.scrollTop = historyEl.scrollHeight;
+    }
+    
+    addToConversationDisplay(role, text) {
+        // Add a single message to the conversation display
+        const historyEl = document.getElementById('conversationHistory');
+        if (!historyEl) return;
+        
+        // Remove empty message if present
+        const emptyMsg = historyEl.querySelector('.conversation-empty');
+        if (emptyMsg) {
+            emptyMsg.remove();
+        }
+        
+        // Create message element
+        const messageEl = document.createElement('div');
+        messageEl.className = `conversation-message ${role}-message`;
+        messageEl.innerHTML = `
+            <div class="message-role">${role === 'user' ? 'You' : 'Assistant'}:</div>
+            <div class="message-text">${this.escapeHtml(text)}</div>
+            <div class="message-timestamp">${new Date().toLocaleTimeString()}</div>
+        `;
+        
+        historyEl.appendChild(messageEl);
+        
+        // Scroll to bottom
+        historyEl.scrollTop = historyEl.scrollHeight;
+    }
+    
+    addConversationTurn(userText, assistantText, timestamp, scrollToBottom = true) {
+        // Add a complete conversation turn (user + assistant)
+        const historyEl = document.getElementById('conversationHistory');
+        if (!historyEl) return;
+        
+        // Remove empty message if present
+        const emptyMsg = historyEl.querySelector('.conversation-empty');
+        if (emptyMsg) {
+            emptyMsg.remove();
+        }
+        
+        // Create turn container
+        const turnEl = document.createElement('div');
+        turnEl.className = 'conversation-turn';
+        
+        // Format timestamp
+        const time = timestamp ? new Date(timestamp).toLocaleTimeString() : new Date().toLocaleTimeString();
+        
+        turnEl.innerHTML = `
+            <div class="conversation-message user-message">
+                <div class="message-role">You:</div>
+                <div class="message-text">${this.escapeHtml(userText)}</div>
+            </div>
+            <div class="conversation-message assistant-message">
+                <div class="message-role">Assistant:</div>
+                <div class="message-text">${this.escapeHtml(assistantText)}</div>
+            </div>
+            <div class="conversation-timestamp">${time}</div>
+        `;
+        
+        historyEl.appendChild(turnEl);
+        
+        if (scrollToBottom) {
+            historyEl.scrollTop = historyEl.scrollHeight;
+        }
+    }
+    
+    sendTextInput(text) {
+        // Send text input directly to server (bypasses STT)
+        if (!this.isConnected) {
+            this.showError('Not connected to server');
+            return;
+        }
+        
+        if (!text || !text.trim()) {
+            this.showError('Please enter some text');
+            return;
+        }
+        
+        this.socket.emit('text_input', { text: text.trim() });
+        this.log(`Sent text input: ${text}`);
+        
+        // Show user input immediately
+        this.addToConversationDisplay('user', text.trim());
+        
+        // Clear input and show processing
+        this.updateStatus('Processing text...');
+    }
+    
+    escapeHtml(text) {
+        // Escape HTML characters to prevent XSS
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
     }
 
     updateConnectionStatus(connected) {

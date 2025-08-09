@@ -180,9 +180,24 @@ class VoiceProcessor:
             # Step 2: Language Model Processing
             logger.info(f"Starting LLM processing for session {session_id}")
             
-            # Generate response without conversation context
+            # Get conversation history for context
+            conversation_history = None
+            if self.session_manager:
+                history = self.session_manager.get_conversation_history(session_id)
+                if history:
+                    # Convert session history format to LLM service format
+                    conversation_history = []
+                    for turn in history:
+                        conversation_history.extend([
+                            {'role': 'user', 'content': turn['user']},
+                            {'role': 'assistant', 'content': turn['assistant']}
+                        ])
+                    logger.debug(f"Using conversation history: {len(conversation_history)} messages")
+            
+            # Generate response with conversation context
             response_text = self.llm_service.generate_response_sync(
-                prompt=transcription
+                prompt=transcription,
+                conversation_history=conversation_history
             )
             
             if not response_text:
@@ -194,6 +209,13 @@ class VoiceProcessor:
             if self.on_llm_response:
                 self.on_llm_response(session_id, response_text)
             
+            # Store conversation turn in session history
+            if self.session_manager:
+                try:
+                    self.session_manager.add_conversation_turn(session_id, transcription, response_text)
+                    logger.debug(f"Added conversation turn to session {session_id}")
+                except Exception as e:
+                    logger.error(f"Failed to store conversation turn: {str(e)}")
             
             # Step 3: Text-to-Speech Synthesis
             logger.info(f"Starting TTS for session {session_id}")

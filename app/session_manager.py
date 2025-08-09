@@ -22,6 +22,7 @@ Session Structure:
         'last_activity': ISO timestamp,
         'processing_state': str,
         'ready_for_input': bool,
+        'conversation_history': List[Dict],
         'metadata': Dict
     }
 
@@ -171,6 +172,7 @@ class SessionManager:
                 'last_activity': datetime.now(timezone.utc).isoformat(),
                 'processing_state': 'pending',
                 'ready_for_input': True,
+                'conversation_history': [],
                 'metadata': {
                     'message_count': 0,
                     'total_duration': 0
@@ -509,6 +511,103 @@ class SessionManager:
             'session_id': session_id,
             'duration': (last_activity - created_at).total_seconds(),
             'message_count': session['metadata']['message_count'],
+            'conversation_turns': len(session.get('conversation_history', [])),
             'created_at': session['created_at'],
             'last_activity': session['last_activity']
         }
+    
+    def add_conversation_turn(self, session_id: str, user_message: str, assistant_response: str) -> bool:
+        """Add a conversation turn to session history.
+        
+        Adds both user message and assistant response as a complete conversation turn.
+        Maintains conversation history for multi-turn context.
+        
+        Args:
+            session_id: Session to update
+            user_message: User's input (transcribed speech or text)
+            assistant_response: Assistant's response text
+            
+        Returns:
+            bool: True if successful, False if session not found
+            
+        Note:
+            Thread-safe: Uses session-specific lock
+        """
+        self._ensure_initialized()
+        lock = self._get_session_lock(session_id)
+        
+        with lock:
+            session = self.get_session(session_id)
+            if not session:
+                return False
+            
+            # Add conversation turn
+            conversation_turn = {
+                'user': user_message,
+                'assistant': assistant_response,
+                'timestamp': datetime.now(timezone.utc).isoformat()
+            }
+            
+            if 'conversation_history' not in session:
+                session['conversation_history'] = []
+            
+            session['conversation_history'].append(conversation_turn)
+            
+            # Limit history to last 50 turns to prevent unbounded growth
+            if len(session['conversation_history']) > 50:
+                session['conversation_history'] = session['conversation_history'][-50:]
+            
+            # Update message count
+            session['metadata']['message_count'] = len(session['conversation_history'])
+            
+            return self._update_session(session_id, session)
+    
+    def get_conversation_history(self, session_id: str) -> Optional[List[Dict[str, Any]]]:
+        """Get conversation history for a session.
+        
+        Retrieves the complete conversation history containing user messages
+        and assistant responses with timestamps.
+        
+        Args:
+            session_id: Session to get history for
+            
+        Returns:
+            Optional[List[Dict]]: Conversation history if found, None if session doesn't exist
+            
+        Note:
+            Thread-safe: Uses get_session which handles locking
+        """
+        session = self.get_session(session_id)
+        if not session:
+            return None
+        
+        return session.get('conversation_history', [])
+    
+    def clear_conversation_history(self, session_id: str) -> bool:
+        """Clear conversation history for a session.
+        
+        Removes all conversation turns while preserving other session data.
+        Resets message count to 0.
+        
+        Args:
+            session_id: Session to clear history for
+            
+        Returns:
+            bool: True if successful, False if session not found
+            
+        Note:
+            Thread-safe: Uses session-specific lock
+        """
+        self._ensure_initialized()
+        lock = self._get_session_lock(session_id)
+        
+        with lock:
+            session = self.get_session(session_id)
+            if not session:
+                return False
+            
+            # Clear conversation history
+            session['conversation_history'] = []
+            session['metadata']['message_count'] = 0
+            
+            return self._update_session(session_id, session)
