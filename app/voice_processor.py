@@ -61,7 +61,6 @@ class VoiceProcessor:
         speech_service: Service for STT/TTS operations
         llm_service: Service for LLM response generation
         session_manager: Manager for conversation state
-        executor: Thread pool for CPU-bound operations
         on_transcription: Callback for STT completion
         on_llm_response: Callback for LLM response
         on_tts_audio: Callback for TTS audio chunks
@@ -117,15 +116,40 @@ class VoiceProcessor:
             This method returns immediately and processing happens asynchronously.
             Use callbacks to receive processing results.
         """
-        # Submit to thread pool for eventlet compatibility
-        # This prevents blocking the main event loop
+        # Submit to async background task for streaming pipeline
+        # Uses the async implementation for lower latency
         from . import socketio
         socketio.start_background_task(
-            self._process_audio_sync,
+            self._process_audio_async_wrapper,
             audio_data,
             session_id,
             language
         )
+    
+    def _process_audio_async_wrapper(
+        self,
+        audio_data: bytes,
+        session_id: str,
+        language: Optional[str] = None
+    ) -> None:
+        """Wrapper to run async processing in eventlet environment.
+        
+        This wrapper creates a new event loop for the async processing
+        since eventlet doesn't natively support asyncio.
+        """
+        import asyncio
+        try:
+            # Create new event loop for this thread
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            
+            # Run the async processing
+            loop.run_until_complete(
+                self._process_audio_async(audio_data, session_id, language)
+            )
+        finally:
+            # Clean up the loop
+            loop.close()
 
     def _process_audio_sync(
         self,
@@ -183,16 +207,9 @@ class VoiceProcessor:
             # Get conversation history for context
             conversation_history = None
             if self.session_manager:
-                history = self.session_manager.get_conversation_history(session_id)
-                if history:
-                    # Convert session history format to LLM service format
-                    conversation_history = []
-                    for turn in history:
-                        conversation_history.extend([
-                            {'role': 'user', 'content': turn['user']},
-                            {'role': 'assistant', 'content': turn['assistant']}
-                        ])
-                    logger.debug(f"Using conversation history: {len(conversation_history)} messages")
+                conversation_history = self.session_manager.get_conversation_history(session_id)
+                if conversation_history:
+                    logger.debug(f"Using conversation history: {len(conversation_history)} turns")
             
             # Generate response with conversation context
             response_text = self.llm_service.generate_response_sync(
@@ -317,22 +334,27 @@ class VoiceProcessor:
             # Step 2: LLM Processing with Streaming
             logger.info(f"Starting LLM processing for session {session_id}")
             
+            # Get conversation history for context
+            conversation_history = None
+            if self.session_manager:
+                conversation_history = self.session_manager.get_conversation_history(session_id)
+                if conversation_history:
+                    logger.debug(f"Using conversation history: {len(conversation_history)} turns")
+            
             # Use streaming for faster perceived response time
             response_text = ""
             async for chunk in self.llm_service.generate_response_stream(
-                prompt=transcription
+                prompt=transcription,
+                conversation_history=conversation_history
             ):
                 response_text += chunk
-                
-                # Send partial responses for better UX (optional)
-                # This allows UI to show response as it's generated
-                if len(response_text) > 50 and self.on_llm_response:
-                    self.on_llm_response(session_id, response_text)
+                # Don't send partial updates during streaming - let frontend handle complete response
             
             if not response_text:
                 # Fallback to non-streaming
                 response_text = await self.llm_service.generate_response(
-                    prompt=transcription
+                    prompt=transcription,
+                    conversation_history=conversation_history
                 )
                 
                 if not response_text:
@@ -340,9 +362,17 @@ class VoiceProcessor:
             
             logger.info(f"LLM response complete: {response_text[:50]}...")
             
-            # Notify LLM response complete
+            # Send complete response only once
             if self.on_llm_response:
                 self.on_llm_response(session_id, response_text)
+            
+            # Store conversation turn in session history
+            if self.session_manager:
+                try:
+                    self.session_manager.add_conversation_turn(session_id, transcription, response_text)
+                    logger.debug(f"Added conversation turn to session {session_id}")
+                except Exception as e:
+                    logger.error(f"Failed to store conversation turn: {str(e)}")
             
             
             # Step 3: Text-to-Speech with Streaming
@@ -397,6 +427,151 @@ class VoiceProcessor:
             
             # Trigger error callback with detailed information
             if self.on_error:
+                self.on_error(session_id, error_details)
+        
+        finally:
+            # Always clean up session from active set
+            self.active_sessions.discard(session_id)
+    
+    def process_text(
+        self,
+        text: str,
+        session_id: str
+    ) -> None:
+        """Process text input through LLM → TTS pipeline (skips STT).
+        
+        This method allows direct text input, bypassing the speech-to-text step.
+        It's useful for text-based interactions or testing.
+        
+        Args:
+            text: User's text input
+            session_id: Unique session identifier for tracking and callbacks
+        
+        Note:
+            This method returns immediately and processing happens asynchronously.
+            Use callbacks to receive processing results.
+        """
+        # Submit to async background task for streaming pipeline
+        from . import socketio
+        socketio.start_background_task(
+            self._process_text_async_wrapper,
+            text,
+            session_id
+        )
+    
+    def _process_text_async_wrapper(
+        self,
+        text: str,
+        session_id: str
+    ) -> None:
+        """Wrapper to run async text processing in eventlet environment."""
+        import asyncio
+        try:
+            # Create new event loop for this thread
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            
+            # Run the async processing
+            loop.run_until_complete(
+                self._process_text_async(text, session_id)
+            )
+        finally:
+            # Clean up the loop
+            loop.close()
+    
+    async def _process_text_async(
+        self,
+        text: str,
+        session_id: str
+    ) -> None:
+        """Asynchronous text processing pipeline (LLM → TTS).
+        
+        Similar to audio processing but skips the STT step.
+        """
+        session = None
+        try:
+            # Track session as actively processing
+            self.active_sessions.add(session_id)
+            
+            # Get session for state tracking if available
+            if self.session_manager:
+                session = self.session_manager.get_session(session_id)
+            
+            # Step 1: LLM Processing with Streaming
+            logger.info(f"Starting LLM processing for text input from session {session_id}")
+            
+            # Get conversation history for context
+            conversation_history = None
+            if self.session_manager:
+                conversation_history = self.session_manager.get_conversation_history(session_id)
+                if conversation_history:
+                    logger.info(f"Retrieved {len(conversation_history)} conversation turns for session {session_id}")
+                    logger.debug(f"Conversation history: {conversation_history}")
+            
+            # Use streaming for faster perceived response time
+            response_text = ""
+            async for chunk in self.llm_service.generate_response_stream(
+                prompt=text,
+                conversation_history=conversation_history
+            ):
+                response_text += chunk
+                # Don't send partial updates - let frontend handle complete response
+            
+            if not response_text:
+                # Fallback to non-streaming
+                response_text = await self.llm_service.generate_response(
+                    prompt=text,
+                    conversation_history=conversation_history
+                )
+                
+                if not response_text:
+                    raise ValueError("Failed to generate LLM response")
+            
+            logger.info(f"LLM response complete: {response_text[:50]}...")
+            
+            # Send complete response only once
+            if self.on_llm_response:
+                self.on_llm_response(session_id, response_text)
+            
+            # Store conversation turn in session history
+            if self.session_manager:
+                try:
+                    self.session_manager.add_conversation_turn(session_id, text, response_text)
+                    logger.debug(f"Added conversation turn to session {session_id}")
+                except Exception as e:
+                    logger.error(f"Failed to store conversation turn: {str(e)}")
+            
+            # Step 2: Text-to-Speech with Streaming
+            logger.info(f"Starting TTS for session {session_id}")
+            
+            # Stream TTS audio as continuous byte chunks
+            logger.debug(f"[{session_id}] Starting continuous TTS byte streaming for response")
+            chunk_count = 0
+            async for audio_chunk in self.speech_service.text_to_speech_stream(response_text, chunk_size=8192):
+                if audio_chunk and self.on_tts_audio:
+                    chunk_count += 1
+                    logger.debug(f"[{session_id}] Streaming TTS chunk {chunk_count}: {len(audio_chunk)} bytes")
+                    self.on_tts_audio(session_id, audio_chunk)
+            
+            logger.info(f"[{session_id}] Completed TTS streaming: {chunk_count} chunks sent")
+            
+            # Signal completion to client
+            if self.on_tts_audio and chunk_count > 0:
+                self.on_tts_audio(session_id, b'')  # Empty bytes indicates stream end
+            
+            logger.info(f"Text processing complete for session {session_id}")
+            
+        except Exception as e:
+            # Log detailed error for debugging
+            logger.error(f"Error in text processing pipeline for session {session_id}: {str(e)}", exc_info=True)
+            
+            # Trigger error callback
+            if self.on_error:
+                error_details = {
+                    'message': str(e),
+                    'type': 'pipeline_error',
+                    'stage': 'text_processing'
+                }
                 self.on_error(session_id, error_details)
         
         finally:
@@ -458,12 +633,18 @@ class VoiceProcessor:
         """Clean up resources gracefully.
         
         Should be called on application shutdown to ensure:
-        - Thread pool is properly terminated
-        - Ongoing tasks are completed or cancelled
+        - Active processing sessions are cancelled
         - Resources are released
         
-        This method blocks until all threads are terminated.
+        Note:
+            The voice processor uses background tasks via socketio,
+            so no thread pool cleanup is needed.
         """
-        # Shutdown thread pool and wait for completion
-        self.executor.shutdown(wait=True)
+        # Cancel all active processing sessions
+        active_count = len(self.active_sessions)
+        self.active_sessions.clear()
+        
+        if active_count > 0:
+            logger.info(f"Voice processor cleanup: cancelled {active_count} active sessions")
+        
         logger.info("Voice processor cleaned up")

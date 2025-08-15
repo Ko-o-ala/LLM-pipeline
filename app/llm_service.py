@@ -327,6 +327,7 @@ class LLMService:
     async def generate_response_stream(
         self,
         prompt: str,
+        conversation_history: Optional[List[Dict[str, str]]] = None,
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
         system_prompt: Optional[str] = None

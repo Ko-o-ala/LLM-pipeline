@@ -39,7 +39,7 @@ import json
 import time
 from datetime import datetime, timedelta
 from collections import defaultdict
-from typing import Dict, List, Optional, Any, Callable
+from typing import Dict, List, Optional, Any, Callable, Set
 from flask import request
 from flask_socketio import emit, join_room, leave_room
 from . import socketio
@@ -644,44 +644,17 @@ def handle_text_input(data: Dict[str, Any]) -> None:
         session['processing_state'] = 'processing_text'
         session_manager.update_session(session_id, session)
         
-        # Get conversation history for context
-        history = session_manager.get_conversation_history(session_id)
-        conversation_history = None
-        if history:
-            # Convert to LLM service format
-            conversation_history = []
-            for turn in history:
-                conversation_history.extend([
-                    {'role': 'user', 'content': turn['user']},
-                    {'role': 'assistant', 'content': turn['assistant']}
-                ])
+        # Process through voice processor's async text pipeline
+        # This will handle LLM streaming and TTS generation
+        # The voice processor will get conversation history directly from session manager
+        voice_processor.process_text(
+            text=text.strip(),
+            session_id=session_id
+        )
         
-        # Process through voice processor's LLM service
-        from . import voice_processor
-        if voice_processor and voice_processor.llm_service:
-            response_text = voice_processor.llm_service.generate_response_sync(
-                prompt=text.strip(),
-                conversation_history=conversation_history
-            )
-            
-            if response_text:
-                # Store conversation turn
-                session_manager.add_conversation_turn(session_id, text.strip(), response_text)
-                
-                # Send response to client
-                emit('assistant_response', {'text': response_text})
-                
-                # Update session state
-                session = session_manager.get_session(session_id)
-                if session:
-                    session['processing_state'] = 'complete'
-                    session_manager.update_session(session_id, session)
-                
-                logger.info(f"[{session_id}] Text input processed: '{text[:50]}...' -> '{response_text[:50]}...'")
-            else:
-                emit('error', {'error': 'Failed to generate response'})
-        else:
-            emit('error', {'error': 'LLM service not available'})
+        logger.info(f"[{session_id}] Text input submitted for async processing: '{text[:50]}...'")
+        
+        # Note: The response will be sent via callbacks (on_llm_response, on_tts_audio)
             
     except Exception as e:
         logger.error(f"[{session_id}] Error processing text input: {str(e)}")
@@ -738,6 +711,9 @@ def flush_client_connection(session_id: str) -> None:
     except Exception as e:
         logger.error(f"[{session_id}] Error flushing connection: {str(e)}")
 
+# Track active TTS streams to avoid duplicate stream_start signals
+_active_tts_streams: Set[str] = set()
+
 def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
     """Handle text-to-speech audio chunk delivery.
 
@@ -753,6 +729,8 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
         audio_response: Binary audio chunk for client reconstruction
         processing_error: Error notification if sending fails
     """
+    global _active_tts_streams
+    
     # Validate connection before emitting
     try:
         # Check if the session is still connected
@@ -770,6 +748,9 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
         # Check for stream completion signal (empty bytes)
         if len(audio_chunk) == 0:
             logger.info(f"[{session_id}] TTS stream complete - sending completion signal")
+            
+            # Remove from active streams
+            _active_tts_streams.discard(session_id)
 
             # Send completion signal to client
             socketio.emit('audio_response', {
@@ -790,19 +771,13 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
 
             return
 
-        # IMPORTANT: Flush connection before sending audio to clear any corrupted buffers
-        flush_client_connection(session_id)
-
-        # Check if we need to chunk large audio data
-        MAX_CHUNK_SIZE = 8192 # 8KB max chunk size for audio data
-        audio_size = len(audio_chunk)
-
-        # Large audio data - split into smaller chunks
-        logger.info(f"[{session_id}] Received TTS audio chunk - size: {audio_size} bytes")
-
-        # Send a preparation signal first
-        logger.info(f"[{session_id}] Sending stream start signal")
-        try:
+        # Check if this is a new stream
+        is_new_stream = session_id not in _active_tts_streams
+        if is_new_stream:
+            _active_tts_streams.add(session_id)
+            logger.info(f"[{session_id}] Starting new TTS stream")
+            
+            # Send stream start signal only for the first chunk
             socketio.emit('audio_response', {
                 'audio': None,
                 'format': 'mp3',
@@ -810,66 +785,34 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
                 'timestamp': int(time.time() * 1000),
                 'is_chunk': True,
                 'chunk_type': 'stream_start',
-                'total_size': audio_size,
-                'chunk_count': (audio_size + MAX_CHUNK_SIZE - 1) // MAX_CHUNK_SIZE
+                'total_size': 0,  # We don't know total size in streaming mode
+                'chunk_count': 0  # We don't know chunk count in streaming mode
             }, room=session_id, namespace='/')
-        except Exception as e:
-            logger.debug(f"[{session_id}] Error sending stream start signal: {str(e)}")
-        else:
-            logger.debug(f"[{session_id}] Stream start signal sent successfully")
+            
+            # Small delay to let client prepare
+            time.sleep(0.05)
 
-        # Wait for client to prepare
-        time.sleep(0.1)  # 100ms to let client prepare
-
-        offset = 0
-        chunk_count = 0
-
-        while offset < audio_size:
-            # Extract chunk
-            chunk_end = min(offset + MAX_CHUNK_SIZE, audio_size)
-            chunk_data = audio_chunk[offset:chunk_end]
-            chunk_count += 1
-
-            logger.debug(f"[{session_id}] Emitting chunk {chunk_count} - offset: {offset}, size: {len(chunk_data)} bytes")
-
-            # Send chunk with proper metadata==
-            emit_data = {
-                'audio': chunk_data,  # Raw MP3 bytes
-                'format': 'mp3',
-                'chunk_size': len(chunk_data),
-                'timestamp': int(time.time() * 1000),
-                'is_chunk': True,
-                'chunk_type': 'mp3_bytes',
-                'chunk_index': chunk_count,
-                'total_size': audio_size
-            }
-
-            # Emit the chunk
-            socketio.emit('audio_response', emit_data, room=session_id, namespace='/')
-
-            # INCREASED DELAY to prevent overwhelming the client
-            time.sleep(0.02)  # 20ms delay between chunks (was 1ms)
-
-            # Every 10 chunks, wait longer to let client process
-            if chunk_count % 10 == 0:
-                logger.debug(f"[{session_id}] Pausing after {chunk_count} chunks")
-                time.sleep(0.1)  # 100ms pause every 10 chunks
-
-            offset = chunk_end
-
-        logger.info(f"[{session_id}] Sent {chunk_count} chunks for {audio_size} bytes of audio")
-
-        # Send completion signal after all chunks with longer delay
-        time.sleep(0.1)  # 100ms delay before completion signal
-        socketio.emit('audio_response', {
-            'audio': None,
+        # Send the audio chunk directly (it's already the right size from TTS streaming)
+        audio_size = len(audio_chunk)
+        logger.debug(f"[{session_id}] Sending TTS audio chunk - size: {audio_size} bytes")
+        
+        # Send chunk with proper metadata
+        emit_data = {
+            'audio': audio_chunk,  # Raw MP3 bytes from TTS streaming
             'format': 'mp3',
-            'chunk_size': 0,
+            'chunk_size': audio_size,
             'timestamp': int(time.time() * 1000),
             'is_chunk': True,
-            'chunk_type': 'stream_complete',
-            'stream_complete': True
-        }, room=session_id, namespace='/')
+            'chunk_type': 'mp3_bytes',
+            'chunk_index': 0,  # We don't track chunk index in streaming mode
+            'total_size': audio_size
+        }
+        
+        # Emit the chunk
+        socketio.emit('audio_response', emit_data, room=session_id, namespace='/')
+        
+        # Small delay to avoid overwhelming the client
+        time.sleep(0.01)  # 10ms delay between chunks
 
     except Exception as e:
         logger.error(f"[{session_id}] Error emitting audio: {str(e)}", exc_info=True)

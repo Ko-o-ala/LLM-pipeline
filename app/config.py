@@ -91,7 +91,7 @@ class Config:
     SILENCE_DURATION: float = float(os.getenv('SILENCE_DURATION', 1.5))  # Seconds of silence before processing
     
     # Session Configuration
-    SESSION_TIMEOUT: int = int(os.getenv('SESSION_TIMEOUT', 43200))  # Session expiry in seconds (default: 1 hour)
+    SESSION_TIMEOUT: int = int(os.getenv('SESSION_TIMEOUT', 43200))  # Session expiry in seconds (default: 12 hours)
     MAX_CONVERSATION_LENGTH: int = int(os.getenv('MAX_CONVERSATION_LENGTH', 30))  # Maximum conversation history length
     
     # CORS Configuration

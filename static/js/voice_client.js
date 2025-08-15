@@ -1068,9 +1068,12 @@ class VoiceClient {
             transcriptionEl.style.display = 'block';
             this.log(`Displayed transcription: ${text}`);
         }
+        
+        // Reset response flag for next assistant response
+        this.currentResponseAdded = false;
     }
     
-    displayAssistantResponse(text) {
+    displayAssistantResponse(text, isStreaming = false) {
         // Display assistant response in current interaction area  
         const responseEl = document.getElementById('currentResponse');
         if (responseEl) {
@@ -1079,8 +1082,11 @@ class VoiceClient {
             this.log(`Displayed assistant response: ${text.substring(0, 50)}...`);
         }
         
-        // Also add to conversation history
-        this.addToConversationDisplay('assistant', text);
+        // Only add to conversation history once (when streaming is complete or for non-streaming responses)
+        if (!isStreaming && !this.currentResponseAdded) {
+            this.addToConversationDisplay('assistant', text);
+            this.currentResponseAdded = true;
+        }
     }
     
     displayConversationHistory(history) {
@@ -1187,6 +1193,9 @@ class VoiceClient {
         
         // Show user input immediately
         this.addToConversationDisplay('user', text.trim());
+        
+        // Reset response flag for next assistant response
+        this.currentResponseAdded = false;
         
         // Clear input and show processing
         this.updateStatus('Processing text...');

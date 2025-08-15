@@ -104,27 +104,37 @@ llm_pipeline/
 
 ### Key Environment Variables
 
-| Variable | Description | Required |
-|----------|-------------|----------|
-| `OPENAI_API_KEY` | OpenAI API key for STT/TTS | Yes |
-| `AWS_ACCESS_KEY_ID` | AWS access key for Bedrock | Yes |
-| `AWS_SECRET_ACCESS_KEY` | AWS secret key | Yes |
-| `AWS_REGION` | AWS region (default: us-east-1) | No |
-| `REDIS_URL` | Redis connection URL | No |
-| `FLASK_ENV` | Environment (development/production) | No |
+| Variable | Description | Required | Default |
+|----------|-------------|----------|---------|
+| `OPENAI_API_KEY` | OpenAI API key for STT/TTS | Yes | - |
+| `AWS_ACCESS_KEY_ID` | AWS access key for Bedrock | Yes | - |
+| `AWS_SECRET_ACCESS_KEY` | AWS secret key | Yes | - |
+| `AWS_REGION` | AWS region for general services | No | `ap-northeast-2` |
+| `LLM_AWS_REGION` | AWS region for Bedrock LLM | No | `us-east-1` |
+| `BEDROCK_MODEL_ID` | Claude model identifier | No | `anthropic.claude-sonnet-4-20250514-v1:0` |
+| `BEDROCK_MAX_TOKENS` | Maximum response tokens | No | `1024` |
+| `BEDROCK_TEMPERATURE` | LLM creativity (0.0-1.0) | No | `0.7` |
+| `REDIS_ENABLED` | Enable Redis for sessions | No | `false` |
+| `REDIS_URL` | Redis connection URL | No | `redis://localhost:6379` |
+| `FLASK_ENV` | Environment (development/production) | No | `development` |
+| `CORS_ORIGINS` | Allowed CORS origins | No | `*` |
+| `SESSION_TIMEOUT` | Session expiry in seconds | No | `43200` |
+| `MAX_CONVERSATION_LENGTH` | Max conversation history | No | `30` |
 
-### Audio Settings
+### Audio Processing Settings
 
-- **Sample Rate**: 16,000 Hz (required by OpenAI)
-- **Silence Duration**: 2 seconds (triggers processing)
-- **Max Recording**: 30 seconds per utterance
+- **Sample Rate**: 16,000 Hz (required by OpenAI Whisper)
+- **Silence Duration**: 1.5 seconds (triggers processing, configurable via `SILENCE_DURATION`)
+- **Silence Threshold**: 500 RMS threshold (configurable via `SILENCE_THRESHOLD`)
+- **Audio Chunk Size**: 4,096 bytes (configurable via `AUDIO_CHUNK_SIZE`)
+- **Rate Limiting**: 1,800 audio submissions per minute per session
 
 ## Development
 
 ### Running Tests
 ```bash
-# Install test dependencies
-pip install pytest pytest-cov pytest-asyncio
+# Install test dependencies (if requirements-dev.txt exists)
+pip install -r requirements-dev.txt
 
 # Run all tests
 pytest
@@ -132,18 +142,20 @@ pytest
 # Run with coverage
 pytest --cov=app --cov-report=html
 
-# Run specific test suite
+# Run specific test categories
 pytest tests/unit/
 pytest tests/integration/
+pytest tests/performance/ -m performance
 ```
 
 ### Code Quality
 ```bash
-# Security scanning
+# Security checks
 bandit -r app
-
-# Dependency security check
 safety check
+
+# Pre-commit hooks (if configuration file exists)
+pre-commit run --all-files
 ```
 
 ### Production Deployment
@@ -164,30 +176,31 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 
 ### WebSocket Events
 
-**Client → Server:**
-- `connect` - Establish connection
-- `audio_stream` - Send audio chunks
-- `stop_recording` - Process remaining audio
-- `text_input` - Send text directly
-- `get_conversation_history` - Retrieve chat history
-- `clear_conversation` - Clear chat history
-- `ping` - Keep connection alive
-- `restore_session` - Restore previous session
+#### Client → Server
+- `connect`: Establish connection
+- `disconnect`: Clean up on disconnection
+- `audio_stream`: Stream audio chunks
+- `stop_recording`: Force process remaining audio
+- `text_input`: Send text directly (bypasses STT)
+- `get_conversation_history`: Retrieve chat history
+- `clear_conversation`: Clear chat history
+- `restore_session`: Restore previous session
+- `test_binary`: Test binary data transmission (debug)
 
-**Server → Client:**
-- `connected` - Connection confirmed
-- `transcription` - Speech-to-text result
-- `assistant_response` - LLM response
-- `audio_response` - TTS audio data
-- `state_change` - Processing updates
-- `error` - Error notifications
-- `processing_error` - Processing pipeline errors
-- `audio_received` - Audio chunk acknowledgment
-- `conversation_history` - Array of conversation messages
-- `conversation_cleared` - Confirmation of cleared history
-- `session_restored` - Session restoration status
-- `recording_stopped` - Recording stop acknowledgment
-- `pong` - Heartbeat response
+#### Server → Client
+- `connected`: Connection acknowledgment with config
+- `transcription`: STT result
+- `assistant_response`: LLM text response
+- `audio_response`: TTS audio chunks (MP3 format)
+- `state_change`: Processing state updates
+- `error`: Error notifications and pipeline errors
+- `audio_received`: Audio chunk acknowledgment
+- `conversation_history`: Array of conversation messages
+- `conversation_cleared`: Confirmation of cleared history
+- `session_restored`: Session restoration status
+- `recording_stopped`: Recording stop acknowledgment with stats
+- `test_response`: Binary test responses (debug)
+- `ping_flush`: Connection flush ping (internal)
 
 ## Troubleshooting
 
@@ -200,7 +213,7 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 
 2. **"Rate limit exceeded"**
    - Wait a moment before sending more audio
-   - Default: 30 audio submissions per minute
+   - Default: 1,800 audio submissions per minute per session
 
 3. **Connection drops**
    - Check network stability
