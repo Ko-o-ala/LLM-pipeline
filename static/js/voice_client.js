@@ -1046,8 +1046,6 @@ class VoiceClient {
     clearConversationLocal() {
         // Clear conversation locally without server interaction
         document.getElementById('conversationHistory').innerHTML = '';
-        document.getElementById('currentTranscription').style.display = 'none';
-        document.getElementById('currentResponse').style.display = 'none';
         
         this.log('Conversation cleared locally');
     }
@@ -1061,31 +1059,29 @@ class VoiceClient {
     }
     
     displayTranscription(text) {
-        // Display live transcription in current interaction area
-        const transcriptionEl = document.getElementById('currentTranscription');
-        if (transcriptionEl) {
-            transcriptionEl.textContent = `You: ${text}`;
-            transcriptionEl.style.display = 'block';
-            this.log(`Displayed transcription: ${text}`);
-        }
+        // Add user transcription directly to conversation history
+        console.log('[TRANSCRIPTION] Displaying transcription:', text);
+        this.addToConversationDisplay('user', text);
+        this.log(`Displayed transcription: ${text}`);
         
         // Reset response flag for next assistant response
         this.currentResponseAdded = false;
+        
+        // Update status to show processing
+        this.updateStatus('Processing...');
     }
     
     displayAssistantResponse(text, isStreaming = false) {
-        // Display assistant response in current interaction area  
-        const responseEl = document.getElementById('currentResponse');
-        if (responseEl) {
-            responseEl.textContent = `Assistant: ${text}`;
-            responseEl.style.display = 'block';
+        // Add assistant response directly to conversation history
+        if (!this.currentResponseAdded) {
+            this.addToConversationDisplay('assistant', text);
+            this.currentResponseAdded = true;
             this.log(`Displayed assistant response: ${text.substring(0, 50)}...`);
         }
         
-        // Only add to conversation history once (when streaming is complete or for non-streaming responses)
-        if (!isStreaming && !this.currentResponseAdded) {
-            this.addToConversationDisplay('assistant', text);
-            this.currentResponseAdded = true;
+        // Update status when done
+        if (!isStreaming) {
+            this.updateStatus('Ready to listen');
         }
     }
     
@@ -1115,8 +1111,12 @@ class VoiceClient {
     
     addToConversationDisplay(role, text) {
         // Add a single message to the conversation display
+        console.log('[ADD_TO_CONV] Adding message:', { role, text: text.substring(0, 50) });
         const historyEl = document.getElementById('conversationHistory');
-        if (!historyEl) return;
+        if (!historyEl) {
+            console.error('[ADD_TO_CONV] conversationHistory element not found!');
+            return;
+        }
         
         // Remove empty message if present
         const emptyMsg = historyEl.querySelector('.conversation-empty');
@@ -1134,6 +1134,7 @@ class VoiceClient {
         `;
         
         historyEl.appendChild(messageEl);
+        console.log('[ADD_TO_CONV] Message added to DOM');
         
         // Scroll to bottom
         historyEl.scrollTop = historyEl.scrollHeight;
@@ -1191,13 +1192,13 @@ class VoiceClient {
         this.socket.emit('text_input', { text: text.trim() });
         this.log(`Sent text input: ${text}`);
         
-        // Show user input immediately
+        // Show user input immediately in conversation history
         this.addToConversationDisplay('user', text.trim());
         
         // Reset response flag for next assistant response
         this.currentResponseAdded = false;
         
-        // Clear input and show processing
+        // Show processing status
         this.updateStatus('Processing text...');
     }
     

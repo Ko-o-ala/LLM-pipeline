@@ -287,19 +287,6 @@ body {
     border-left: 3px solid #4ecdc4;
 }
 
-.user-message, .assistant-message {
-    margin-bottom: 8px;
-    color: #fff;
-    line-height: 1.5;
-}
-
-.user-message {
-    color: #a8e6cf;
-}
-
-.assistant-message {
-    color: #ffd3a5;
-}
 
 .timestamp {
     font-size: 0.7rem;
@@ -307,29 +294,6 @@ body {
     text-align: right;
 }
 
-.current-interaction {
-    border-top: 1px solid rgba(255, 255, 255, 0.2);
-    padding-top: 15px;
-}
-
-.transcription, .assistant-response {
-    display: none;
-    padding: 12px;
-    border-radius: 8px;
-    margin-bottom: 10px;
-    color: #fff;
-    line-height: 1.5;
-}
-
-.transcription {
-    background: rgba(168, 230, 207, 0.2);
-    border-left: 3px solid #a8e6cf;
-}
-
-.assistant-response {
-    background: rgba(255, 211, 165, 0.2);
-    border-left: 3px solid #ffd3a5;
-}
 
 /* Settings panel */
 .settings-panel {
@@ -725,30 +689,68 @@ body {
 }
 
 .conversation-message {
-    margin-bottom: 0.5rem;
+    margin-bottom: 15px;
+    padding: 12px 15px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(5px);
+    animation: fadeIn 0.3s ease;
 }
 
 .conversation-message:last-child {
     margin-bottom: 0;
 }
 
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.user-message {
+    background: rgba(168, 230, 207, 0.2);
+    border-left: 3px solid #a8e6cf;
+    margin-left: 20px;
+}
+
+.assistant-message {
+    background: rgba(255, 211, 165, 0.2);
+    border-left: 3px solid #ffd3a5;
+    margin-right: 20px;
+}
+
 .message-role {
-    font-weight: bold;
-    margin-bottom: 0.25rem;
-    font-size: 0.9rem;
+    font-weight: 600;
+    margin-bottom: 5px;
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
 }
 
 .user-message .message-role {
-    color: #4CAF50;
+    color: #a8e6cf;
 }
 
 .assistant-message .message-role {
-    color: #2196F3;
+    color: #ffd3a5;
 }
 
 .message-text {
-    padding: 0.5rem 0;
-    line-height: 1.5;
+    color: #fff;
+    line-height: 1.6;
+    font-size: 0.95rem;
+}
+
+.message-timestamp {
+    margin-top: 5px;
+    font-size: 0.75rem;
+    color: rgba(255, 255, 255, 0.5);
+    text-align: right;
 }
 
 .message-timestamp, .conversation-timestamp {
