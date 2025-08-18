@@ -755,7 +755,7 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             # Send completion signal to client
             socketio.emit('audio_response', {
                 'audio': None,  # No audio data
-                'format': 'mp3',
+                'format': 'pcm',
                 'chunk_size': 0,
                 'timestamp': int(time.time() * 1000),
                 'is_chunk': True,
@@ -780,7 +780,7 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             # Send stream start signal only for the first chunk
             socketio.emit('audio_response', {
                 'audio': None,
-                'format': 'mp3',
+                'format': 'pcm',
                 'chunk_size': 0,
                 'timestamp': int(time.time() * 1000),
                 'is_chunk': True,

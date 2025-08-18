@@ -260,7 +260,7 @@ class SpeechService:
                 model=model,
                 voice=voice,
                 input=text,
-                response_format="mp3"  # MP3 for compatibility and smaller size
+                response_format="pcm"  # PCM for streaming (raw 24kHz 16-bit little-endian)
             )
             
             # Get audio data from response
@@ -309,7 +309,7 @@ class SpeechService:
                     model=model,
                     voice=voice,
                     input=text,
-                    response_format="mp3"
+                    response_format="pcm"  # PCM for streaming
                 )
             )
             
@@ -324,29 +324,28 @@ class SpeechService:
             return None
     
     async def text_to_speech_stream(self, text: str, voice: Optional[str] = None, chunk_size: int = 8192) -> AsyncGenerator[bytes, None]:
-        """Stream text-to-speech with continuous byte-level chunking.
+        """Stream text-to-speech with true real-time streaming from OpenAI.
         
-        Generates complete MP3 audio for the entire text, then streams it
-        in byte-level chunks. This provides smooth continuous audio playback
-        without per-sentence MP3 overhead.
+        Uses OpenAI's streaming API to receive and yield audio chunks as they are
+        generated, providing the lowest possible latency for TTS responses.
         
-        The continuous streaming approach provides:
-        - No audio gaps between chunks
-        - Reduced format overhead (single MP3 header)
-        - Smooth playback experience
-        - Efficient bandwidth usage
+        The streaming approach provides:
+        - Immediate audio playback as chunks arrive
+        - No waiting for complete audio generation
+        - Lowest possible end-to-end latency
+        - Real-time streaming experience
         
         Args:
             text: Text to convert to speech
             voice: Optional voice selection
-            chunk_size: Size of byte chunks to stream (default: 8192 bytes)
+            chunk_size: Not used - chunk size determined by OpenAI streaming
         
         Yields:
-            bytes: Raw MP3 byte chunks from continuous audio stream
+            bytes: Raw PCM byte chunks as they arrive from OpenAI
             
         Note:
-            Chunks are raw bytes from a single MP3 file. Client should
-            concatenate chunks to reconstruct the complete audio.
+            Chunks are raw PCM bytes streamed directly from OpenAI.
+            Client should play chunks immediately as they arrive.
         """
         if not self.client:
             self._init_client()
@@ -355,30 +354,88 @@ class SpeechService:
                 return
         
         try:
-            # Generate complete audio for entire text
-            logger.info(f"Generating complete TTS audio for {len(text)} characters")
-            complete_audio = await self.text_to_speech(text, voice)
+            voice = voice or (current_app.config.get('OPENAI_TTS_VOICE') if current_app else None) or os.getenv('OPENAI_TTS_VOICE', 'alloy')
+            model = (current_app.config.get('OPENAI_TTS_MODEL') if current_app else None) or os.getenv('OPENAI_TTS_MODEL', 'tts-1')
             
-            if not complete_audio:
-                logger.error("Failed to generate complete audio")
-                return
+            logger.info(f"Starting real-time TTS streaming for {len(text)} characters")
             
-            logger.info(f"Generated MP3 audio: {len(complete_audio)} bytes, streaming in {chunk_size}-byte chunks")
+            # Create asyncio queue for streaming chunks
+            chunk_queue = asyncio.Queue()
+            exception_holder = {'exception': None}
             
-            # Stream the complete audio in byte-level chunks
-            total_chunks = (len(complete_audio) + chunk_size - 1) // chunk_size
+            # Get the current event loop to pass to the thread
+            loop = asyncio.get_event_loop()
             
-            for i in range(0, len(complete_audio), chunk_size):
-                chunk_num = (i // chunk_size) + 1
-                chunk = complete_audio[i:i + chunk_size]
+            async def stream_worker():
+                """Async worker to handle OpenAI streaming response"""
+                def sync_stream(event_loop):
+                    """Synchronous streaming function to run in thread pool"""
+                    try:
+                        # Create streaming response
+                        with self.client.audio.speech.with_streaming_response.create(
+                            model=model,
+                            voice=voice,
+                            input=text,
+                            response_format="pcm",  # PCM for lowest latency
+                        ) as response:
+                            # Stream chunks as they arrive from OpenAI
+                            for chunk in response.iter_bytes(chunk_size=4096):
+                                # Put chunks in queue immediately as they arrive
+                                future = asyncio.run_coroutine_threadsafe(
+                                    chunk_queue.put(chunk),
+                                    event_loop
+                                )
+                                # Wait for the put to complete
+                                future.result()
+                        # Signal completion
+                        future = asyncio.run_coroutine_threadsafe(
+                            chunk_queue.put(None),
+                            event_loop
+                        )
+                        future.result()
+                    except Exception as e:
+                        exception_holder['exception'] = e
+                        future = asyncio.run_coroutine_threadsafe(
+                            chunk_queue.put(None),
+                            event_loop
+                        )
+                        future.result()
                 
-                logger.debug(f"Streaming chunk {chunk_num}/{total_chunks}: {len(chunk)} bytes (offset {i})")
-                yield chunk
+                # Run sync streaming in thread pool, passing the event loop
+                await loop.run_in_executor(None, sync_stream, loop)
+            
+            # Start streaming task
+            stream_task = asyncio.create_task(stream_worker())
+            
+            # Yield chunks immediately as they arrive
+            chunk_count = 0
+            total_bytes = 0
+            
+            while True:
+                # Get chunk from queue (will wait until available)
+                chunk_bytes = await chunk_queue.get()
                 
-            logger.info(f"Completed streaming {total_chunks} chunks totaling {len(complete_audio)} bytes")
+                if chunk_bytes is None:
+                    # Stream complete or error
+                    break
+                
+                chunk_count += 1
+                total_bytes += len(chunk_bytes)
+                
+                logger.debug(f"Streaming chunk {chunk_count}: {len(chunk_bytes)} bytes")
+                yield chunk_bytes
+            
+            # Wait for streaming task to complete
+            await stream_task
+            
+            # Check for exceptions
+            if exception_holder['exception']:
+                raise exception_holder['exception']
+            
+            logger.info(f"Completed streaming {chunk_count} chunks totaling {total_bytes} bytes")
                     
         except Exception as e:
-            logger.error(f"TTS continuous streaming failed: {str(e)}")
+            logger.error(f"TTS streaming failed: {str(e)}")
     
     def _split_into_sentences(self, text: str) -> List[str]:
         """Split text into sentences for streaming TTS.
