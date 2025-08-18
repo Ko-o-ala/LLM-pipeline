@@ -172,7 +172,7 @@ class LLMService:
         try:
             # Get configuration with Flask config priority over environment variables
             model_id: str = (current_app.config.get('BEDROCK_MODEL_ID') if current_app else None) or \
-                          os.getenv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-20250514-v1:0')
+                          os.getenv('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
             max_tokens = max_tokens or \
                         (current_app.config.get('BEDROCK_MAX_TOKENS') if current_app else None) or \
                         int(os.getenv('BEDROCK_MAX_TOKENS', '1024'))
@@ -266,7 +266,7 @@ class LLMService:
         try:
             # Get configuration with Flask config priority over environment variables
             model_id: str = (current_app.config.get('BEDROCK_MODEL_ID') if current_app else None) or \
-                          os.getenv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-20250514-v1:0')
+                          os.getenv('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
             max_tokens = max_tokens or \
                         (current_app.config.get('BEDROCK_MAX_TOKENS') if current_app else None) or \
                         int(os.getenv('BEDROCK_MAX_TOKENS', '1024'))
@@ -365,7 +365,7 @@ class LLMService:
         try:
             # Get configuration with Flask config priority over environment variables
             model_id: str = (current_app.config.get('BEDROCK_MODEL_ID') if current_app else None) or \
-                          os.getenv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-20250514-v1:0')
+                          os.getenv('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
             max_tokens = max_tokens or \
                         (current_app.config.get('BEDROCK_MAX_TOKENS') if current_app else None) or \
                         int(os.getenv('BEDROCK_MAX_TOKENS', '1024'))
@@ -478,16 +478,25 @@ class LLMService:
     def _get_default_system_prompt(self) -> str:
         """Get default system prompt optimized for voice interaction.
         
-        Returns a carefully crafted system prompt that instructs Claude to:
-        - Generate natural, conversational responses
-        - Avoid text-specific formatting (bullets, tables, etc.)
-        - Keep responses concise for voice output
-        - Maintain context awareness
+        Reads the system prompt from system_prompt.txt file in the project root.
+        Falls back to a hardcoded prompt if the file cannot be read.
         
         Returns:
             str: System prompt for voice assistant behavior
         """
-        return """You are a helpful voice assistant. Your responses should be:
+        try:
+            # Get the project root directory (parent of app directory)
+            current_dir = os.path.dirname(os.path.abspath(__file__))
+            project_root = os.path.dirname(current_dir)
+            prompt_file_path = os.path.join(project_root, 'system_prompt.txt')
+            
+            # Read system prompt from file
+            with open(prompt_file_path, 'r', encoding='utf-8') as f:
+                return f.read().strip()
+        except Exception as e:
+            logger.warning(f"Failed to read system prompt from file: {str(e)}")
+            # Fallback to hardcoded prompt
+            return """You are a helpful voice assistant. Your responses should be:
 1. Conversational and natural, as if speaking
 2. Concise but informative
 3. Friendly and engaging
@@ -517,7 +526,7 @@ Remember that the user is speaking to you and will hear your response, so make i
         try:
             # List foundation models to check access
             response = self.bedrock_client.list_foundation_models()
-            model_id = current_app.config.get('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-20250514-v1:0')
+            model_id = current_app.config.get('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
             
             # Check if our model is in the list
             for model in response.get('modelSummaries', []):
@@ -551,7 +560,7 @@ Remember that the user is speaking to you and will hear your response, so make i
             return None
         
         try:
-            model_id = current_app.config.get('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-20250514-v1:0')
+            model_id = current_app.config.get('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
             response = self.bedrock_client.get_foundation_model(modelIdentifier=model_id)
             
             return {

@@ -65,14 +65,14 @@ class Config:
     LLM_AWS_REGION: str = os.getenv('LLM_AWS_REGION', 'us-east-1')  # AWS region for Bedrock LLM (may differ from default)
     
     # Bedrock Configuration
-    BEDROCK_MODEL_ID: str = os.getenv('BEDROCK_MODEL_ID', 'anthropic.claude-sonnet-4-20250514-v1:0')  # Claude model identifier
+    BEDROCK_MODEL_ID: str = os.getenv('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')  # Claude model identifier
     BEDROCK_MAX_TOKENS: int = int(os.getenv('BEDROCK_MAX_TOKENS', 1024))  # Maximum tokens in LLM response
     BEDROCK_TEMPERATURE: float = float(os.getenv('BEDROCK_TEMPERATURE', 0.7))  # LLM temperature (0.0-1.0, higher = more creative)
     
     # OpenAI Configuration
     OPENAI_API_KEY: Optional[str] = os.getenv('OPENAI_API_KEY')  # OpenAI API key for STT/TTS services
     OPENAI_TTS_MODEL: str = os.getenv('OPENAI_TTS_MODEL', 'tts-1')  # Text-to-speech model (tts-1 or tts-1-hd)
-    OPENAI_TTS_VOICE: str = os.getenv('OPENAI_TTS_VOICE', 'onyx')  # TTS voice (alloy, echo, fable, onyx, nova, shimmer)
+    OPENAI_TTS_VOICE: str = os.getenv('OPENAI_TTS_VOICE', 'alloy')  # TTS voice (alloy, echo, fable, onyx, nova, shimmer)
     OPENAI_WHISPER_MODEL: str = os.getenv('OPENAI_WHISPER_MODEL', 'whisper-1')  # Speech-to-text model
 
     # Server Configuration
@@ -91,8 +91,8 @@ class Config:
     SILENCE_DURATION: float = float(os.getenv('SILENCE_DURATION', 1.5))  # Seconds of silence before processing
     
     # Session Configuration
-    SESSION_TIMEOUT: int = int(os.getenv('SESSION_TIMEOUT', 43200))  # Session expiry in seconds (default: 12 hours)
-    MAX_CONVERSATION_LENGTH: int = int(os.getenv('MAX_CONVERSATION_LENGTH', 30))  # Maximum conversation history length
+    SESSION_TIMEOUT: int = int(os.getenv('SESSION_TIMEOUT', 3600))  # Session expiry in seconds (default: 1 hour)
+    MAX_CONVERSATION_LENGTH: int = int(os.getenv('MAX_CONVERSATION_LENGTH', 20))  # Maximum conversation history length
     
     # CORS Configuration
     CORS_ORIGINS: List[str] = os.getenv('CORS_ORIGINS', '*').split(',')  # Allowed CORS origins (comma-separated)

@@ -111,15 +111,18 @@ llm_pipeline/
 | `AWS_SECRET_ACCESS_KEY` | AWS secret key | Yes | - |
 | `AWS_REGION` | AWS region for general services | No | `ap-northeast-2` |
 | `LLM_AWS_REGION` | AWS region for Bedrock LLM | No | `us-east-1` |
-| `BEDROCK_MODEL_ID` | Claude model identifier | No | `anthropic.claude-sonnet-4-20250514-v1:0` |
+| `BEDROCK_MODEL_ID` | Claude model identifier | No | `us.anthropic.claude-sonnet-4-20250514-v1:0` |
 | `BEDROCK_MAX_TOKENS` | Maximum response tokens | No | `1024` |
 | `BEDROCK_TEMPERATURE` | LLM creativity (0.0-1.0) | No | `0.7` |
+| `OPENAI_TTS_MODEL` | TTS model (tts-1 or tts-1-hd) | No | `tts-1` |
+| `OPENAI_TTS_VOICE` | TTS voice selection | No | `alloy` |
+| `OPENAI_WHISPER_MODEL` | STT model | No | `whisper-1` |
 | `REDIS_ENABLED` | Enable Redis for sessions | No | `false` |
 | `REDIS_URL` | Redis connection URL | No | `redis://localhost:6379` |
 | `FLASK_ENV` | Environment (development/production) | No | `development` |
 | `CORS_ORIGINS` | Allowed CORS origins | No | `*` |
-| `SESSION_TIMEOUT` | Session expiry in seconds | No | `43200` |
-| `MAX_CONVERSATION_LENGTH` | Max conversation history | No | `30` |
+| `SESSION_TIMEOUT` | Session expiry in seconds | No | `3600` |
+| `MAX_CONVERSATION_LENGTH` | Max conversation history | No | `20` |
 
 ### Audio Processing Settings
 
@@ -179,12 +182,13 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 #### Client → Server
 - `connect`: Establish connection
 - `disconnect`: Clean up on disconnection
-- `audio_stream`: Stream audio chunks
+- `audio_stream`: Stream audio chunks (includes `isFirstChunk` flag for barge-in detection)
 - `stop_recording`: Force process remaining audio
 - `text_input`: Send text directly (bypasses STT)
 - `get_conversation_history`: Retrieve chat history
 - `clear_conversation`: Clear chat history
 - `restore_session`: Restore previous session
+- `interrupt_assistant`: Interrupt TTS streaming for user barge-in
 - `test_binary`: Test binary data transmission (debug)
 
 #### Server → Client
@@ -199,6 +203,7 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 - `conversation_cleared`: Confirmation of cleared history
 - `session_restored`: Session restoration status
 - `recording_stopped`: Recording stop acknowledgment with stats
+- `assistant_interrupted`: Confirmation of assistant interruption (barge-in)
 - `test_response`: Binary test responses (debug)
 - `ping_flush`: Connection flush ping (internal)
 
