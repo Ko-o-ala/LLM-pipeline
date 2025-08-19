@@ -177,9 +177,9 @@ def handle_connect() -> None:
     
     # Send connection acknowledgment with client configuration
     config: Dict[str, Any] = {
-        'sample_rate': 16000,  # Audio sample rate in Hz (must match OpenAI requirements)
-        'chunk_size': 4096,  # Recommended chunk size for streaming
-        'audio_format': 'webm',  # Expected audio format from client
+        'sample_rate': 24000,  # Audio sample rate in Hz (must match OpenAI requirements)
+        'chunk_size': 8192,  # Recommended chunk size for streaming
+        'audio_format': 'pcm',  # Expected audio format from client
         'debug_mode': True,  # Enable client-side debugging
         'rate_limits': {
             'audio_stream': {
@@ -755,7 +755,7 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             # Send completion signal to client
             socketio.emit('audio_response', {
                 'audio': None,  # No audio data
-                'format': 'pcm',
+                'format': 'mp3',
                 'chunk_size': 0,
                 'timestamp': int(time.time() * 1000),
                 'is_chunk': True,
@@ -780,7 +780,7 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             # Send stream start signal only for the first chunk
             socketio.emit('audio_response', {
                 'audio': None,
-                'format': 'pcm',
+                'format': 'mp3',
                 'chunk_size': 0,
                 'timestamp': int(time.time() * 1000),
                 'is_chunk': True,
@@ -788,14 +788,11 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
                 'total_size': 0,  # We don't know total size in streaming mode
                 'chunk_count': 0  # We don't know chunk count in streaming mode
             }, room=session_id, namespace='/')
-            
-            # Small delay to let client prepare
-            time.sleep(0.05)
 
         # Send the audio chunk directly (it's already the right size from TTS streaming)
         audio_size = len(audio_chunk)
         logger.debug(f"[{session_id}] Sending TTS audio chunk - size: {audio_size} bytes")
-        
+
         # Send chunk with proper metadata
         emit_data = {
             'audio': audio_chunk,  # Raw MP3 bytes from TTS streaming
@@ -807,12 +804,9 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             'chunk_index': 0,  # We don't track chunk index in streaming mode
             'total_size': audio_size
         }
-        
+
         # Emit the chunk
         socketio.emit('audio_response', emit_data, room=session_id, namespace='/')
-        
-        # Small delay to avoid overwhelming the client
-        time.sleep(0.01)  # 10ms delay between chunks
 
     except Exception as e:
         logger.error(f"[{session_id}] Error emitting audio: {str(e)}", exc_info=True)

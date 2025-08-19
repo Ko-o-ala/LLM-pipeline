@@ -148,7 +148,6 @@ class StreamingLatencyTester:
         
         logger.info(f"Sending longer text ({len(long_text)} characters)")
         
-        start_time = time.time()
         self.sio.emit('text_input', {'text': long_text.strip()})
         
         # Wait for streaming to complete

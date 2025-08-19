@@ -233,7 +233,7 @@ class SpeechService:
             
         Note:
             - Model options: 'tts-1' (faster) or 'tts-1-hd' (higher quality)
-            - Output format is MP3 for broad compatibility
+            - Output format is MP3 for streaming compatibility
             - Maximum text length: 4096 characters
         """
         if not self.client:
@@ -260,7 +260,7 @@ class SpeechService:
                 model=model,
                 voice=voice,
                 input=text,
-                response_format="pcm"  # PCM for streaming (raw 24kHz 16-bit little-endian)
+                response_format="mp3"  # MP3 for streaming
             )
             
             # Get audio data from response
@@ -309,7 +309,7 @@ class SpeechService:
                     model=model,
                     voice=voice,
                     input=text,
-                    response_format="pcm"  # PCM for streaming
+                    response_format="mp3"  # MP3 for streaming
                 )
             )
             
@@ -341,11 +341,11 @@ class SpeechService:
             chunk_size: Not used - chunk size determined by OpenAI streaming
         
         Yields:
-            bytes: Raw PCM byte chunks as they arrive from OpenAI
+            bytes: Raw MP3 byte chunks as they arrive from OpenAI
             
         Note:
-            Chunks are raw PCM bytes streamed directly from OpenAI.
-            Client should play chunks immediately as they arrive.
+            Chunks are raw MP3 bytes streamed directly from OpenAI.
+            Client should decode MP3 chunks for playback.
         """
         if not self.client:
             self._init_client()
@@ -376,10 +376,10 @@ class SpeechService:
                             model=model,
                             voice=voice,
                             input=text,
-                            response_format="pcm",  # PCM for lowest latency
+                            response_format="mp3",  # MP3 for streaming
                         ) as response:
                             # Stream chunks as they arrive from OpenAI
-                            for chunk in response.iter_bytes(chunk_size=4096):
+                            for chunk in response.iter_bytes(chunk_size=chunk_size):
                                 # Put chunks in queue immediately as they arrive
                                 future = asyncio.run_coroutine_threadsafe(
                                     chunk_queue.put(chunk),
@@ -437,126 +437,3 @@ class SpeechService:
         except Exception as e:
             logger.error(f"TTS streaming failed: {str(e)}")
     
-    def _split_into_sentences(self, text: str) -> List[str]:
-        """Split text into sentences for streaming TTS.
-        
-        Uses simple punctuation-based splitting to break text into
-        natural sentence boundaries. This enables streaming TTS with
-        lower latency.
-        
-        Args:
-            text: Input text to split
-            
-        Returns:
-            List[str]: Text split into sentences
-            
-        Note:
-            This is a simple implementation. For production use,
-            consider using NLTK or spaCy for better sentence segmentation.
-        """
-        sentences: List[str] = []
-        current: str = ""
-        
-        for char in text:
-            current += char
-            if char in '.!?' and len(current.strip()) > 0:
-                sentences.append(current.strip())
-                current = ""
-        
-        if current.strip():
-            sentences.append(current.strip())
-        
-        return sentences
-    
-    def validate_audio_format(self, audio_data: bytes) -> bool:
-        """Validate if audio data is in a format supported by Whisper.
-        
-        Checks file headers to identify common audio formats accepted
-        by the OpenAI Whisper API.
-        
-        Supported formats:
-        - WAV: RIFF/WAVE header
-        - MP3: ID3 tag or MPEG sync header
-        - WebM: EBML header (common from browser recording)
-        
-        Args:
-            audio_data: Raw audio bytes to validate
-            
-        Returns:
-            bool: True if format is supported, False otherwise
-            
-        Note:
-            This is a basic validation. The API may support additional
-            formats not checked here (mp4, m4a, etc.).
-        """
-        try:
-            if len(audio_data) < 12:
-                return False
-                
-            # Check if it's a valid WAV file (RIFF....WAVE)
-            if audio_data[:4] == b'RIFF' and audio_data[8:12] == b'WAVE':
-                return True
-            
-            # Check for MP3 formats
-            # ID3v2 tag at beginning
-            if audio_data[:3] == b'ID3':
-                return True
-            # MPEG audio sync header (11 bits set)
-            if len(audio_data) >= 2 and audio_data[0] == 0xFF and (audio_data[1] & 0xE0) == 0xE0:
-                return True
-            
-            # Check for WebM (EBML header)
-            if audio_data[:4] == b'\x1a\x45\xdf\xa3':
-                return True
-            
-            return False
-            
-        except Exception as e:
-            logger.error(f"Audio validation failed: {str(e)}")
-            return False
-    
-    def get_supported_voices(self) -> List[str]:
-        """Get list of supported TTS voices.
-        
-        Returns the available voice options for OpenAI's TTS API.
-        Each voice has different characteristics suitable for various use cases.
-        
-        Returns:
-            List[str]: Available voice identifiers
-        """
-        return ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
-    
-    def get_supported_languages(self) -> List[str]:
-        """Get list of major supported languages for Whisper transcription.
-        
-        Whisper supports 99+ languages. This returns the most commonly used ones.
-        The model can auto-detect language, but providing a language hint
-        improves accuracy.
-        
-        Returns:
-            List[str]: ISO 639-1 language codes for major supported languages
-            
-        Note:
-            This is not exhaustive. Whisper supports many more languages.
-            See OpenAI documentation for the complete list.
-        """
-        return [
-            "en",  # English
-            "es",  # Spanish  
-            "fr",  # French
-            "de",  # German
-            "it",  # Italian
-            "pt",  # Portuguese
-            "nl",  # Dutch
-            "pl",  # Polish
-            "ru",  # Russian
-            "ja",  # Japanese
-            "ko",  # Korean
-            "zh",  # Chinese
-            "ar",  # Arabic
-            "hi",  # Hindi
-            "tr",  # Turkish
-            "vi",  # Vietnamese
-            "id",  # Indonesian
-            "th"   # Thai
-        ]

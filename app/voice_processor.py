@@ -302,7 +302,6 @@ class VoiceProcessor:
         Args:
             audio_data: Raw audio bytes to process
             session_id: Session identifier
-            conversation_history: Previous conversation context
             language: Optional language for STT
         
         Note:
@@ -333,7 +332,7 @@ class VoiceProcessor:
             
             # Step 2: LLM Processing with Streaming
             logger.info(f"Starting LLM processing for session {session_id}")
-            
+
             # Get conversation history for context
             conversation_history = None
             if self.session_manager:
@@ -373,6 +372,9 @@ class VoiceProcessor:
                     logger.debug(f"Added conversation turn to session {session_id}")
                 except Exception as e:
                     logger.error(f"Failed to store conversation turn: {str(e)}")
+
+            # logger.warning("LLM streaming is commented out for testing purposes")
+            # response_text = "안녕"
             
             
             # Step 3: Text-to-Speech with Streaming
@@ -560,20 +562,39 @@ class VoiceProcessor:
                 self.on_tts_audio(session_id, b'')  # Empty bytes indicates stream end
             
             logger.info(f"Text processing complete for session {session_id}")
-            
+
         except Exception as e:
             # Log detailed error for debugging
-            logger.error(f"Error in text processing pipeline for session {session_id}: {str(e)}", exc_info=True)
-            
-            # Trigger error callback
+            logger.error(f"Error in voice processing pipeline for session {session_id}: {str(e)}", exc_info=True)
+
+            # Determine error type and stage
+            error_details = {
+                'message': str(e),
+                'type': 'pipeline_error',
+                'stage': 'unknown'
+            }
+
+            # Identify which stage failed based on session state
+            if session and session.get('processing_state') == 'processing_stt':
+                error_details['stage'] = 'stt'
+                error_details['type'] = 'transcription_error'
+            elif session and session.get('processing_state') == 'transcription_complete':
+                error_details['stage'] = 'llm'
+                error_details['type'] = 'llm_error'
+            elif session and session.get('processing_state') == 'llm_complete':
+                error_details['stage'] = 'tts'
+                error_details['type'] = 'tts_error'
+
+            # Check for specific error types
+            if 'openai' in str(e).lower() or 'whisper' in str(e).lower():
+                error_details['service'] = 'openai'
+            elif 'bedrock' in str(e).lower() or 'claude' in str(e).lower():
+                error_details['service'] = 'bedrock'
+
+            # Trigger error callback with detailed information
             if self.on_error:
-                error_details = {
-                    'message': str(e),
-                    'type': 'pipeline_error',
-                    'stage': 'text_processing'
-                }
                 self.on_error(session_id, error_details)
-        
+
         finally:
             # Always clean up session from active set
             self.active_sessions.discard(session_id)

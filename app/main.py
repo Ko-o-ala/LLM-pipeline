@@ -67,21 +67,13 @@ def config_status():
     
     return jsonify(config_items)
 
-@main_bp.route('/test/websocket')
-def test_websocket():
-    """WebSocket ping/pong test page (development only)."""
-    if not current_app.debug:
-        return jsonify({'error': 'Test page not available in production'}), 403
-    
-    return render_template('test_websocket.html')
-
 @main_bp.errorhandler(404)
 def not_found(error):
     """Handle 404 errors."""
-    return jsonify({'error': 'Not found'}), 404
+    return jsonify({'error': 'Not found', 'message': str(error)}), 404
 
 @main_bp.errorhandler(500)
 def internal_error(error):
     """Handle 500 errors."""
     logger.error(f"Internal error: {str(error)}")
-    return jsonify({'error': 'Internal server error'}), 500
+    return jsonify({'error': 'Internal server error', 'message': str(error)}), 500

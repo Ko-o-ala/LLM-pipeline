@@ -24,16 +24,16 @@ class VoiceClient {
         this.canvasCtx = null;
         this.animationId = null;
         
-        // Web Audio API for PCM streaming
+        // Web Audio API for MP3 streaming
         this.playbackContext = null;
         this.nextStartTime = 0;
         this.isStreamingActive = false;
-        this.pcmQueue = [];
+        this.mp3Queue = [];
         this.totalSamplesQueued = 0;
         
-        // PCM format from OpenAI TTS
-        this.sampleRate = 24000; // 24kHz
-        this.bytesPerSample = 2; // 16-bit
+        // Audio format for playback
+        this.sampleRate = 24000; // 24 kHz
+        this.channels = 1; // Mono
         
         // Debug tracking
         this.debugMode = true;
@@ -355,7 +355,7 @@ class VoiceClient {
             }
         });
         
-        // PCM audio streaming handler
+        // MP3 audio streaming handler
         this.socket.on('audio_response', (data) => {
             this.log('Received audio_response event');
             
@@ -365,7 +365,7 @@ class VoiceClient {
                 this.pendingRequests.delete(this.currentRecordingId);
             }
 
-            this.handlePCMAudioChunk(data);
+            this.handleMP3AudioChunk(data);
         });
         
         this.socket.on('error', (data) => {
@@ -427,50 +427,40 @@ class VoiceClient {
         });
     }
 
-    // PCM AUDIO STREAMING HANDLER
-    handlePCMAudioChunk(data) {
+    // MP3 AUDIO STREAMING HANDLER
+    handleMP3AudioChunk(data) {
         // Handle stream start
         if (data.chunk_type === 'stream_start') {
-            this.log(`PCM stream starting - initializing Web Audio playback`);
-            this.initPCMStreaming();
+            this.log(`MP3 stream starting - initializing audio playback`);
+            this.initMP3Streaming();
             return;
         }
         
         // Handle stream completion
         if (data.chunk_type === 'stream_complete') {
-            this.log(`PCM stream complete`);
-            this.finalizePCMStreaming();
+            this.log(`MP3 stream complete`);
+            this.finalizeMP3Streaming();
             return;
         }
-        
-        // Handle PCM audio chunks (server sends PCM now, not MP3)
-        if (data.chunk_type === 'pcm_bytes' || data.chunk_type === 'pcm_base64' || 
-            data.chunk_type === 'mp3_bytes' || data.chunk_type === 'mp3_base64') {
-            let pcmBytes;
-            
-            // Decode if base64
-            if ((data.chunk_type === 'pcm_base64' || data.chunk_type === 'mp3_base64') && data.encoding === 'base64') {
-                try {
-                    const binaryString = atob(data.audio);
-                    pcmBytes = new Uint8Array(binaryString.length);
-                    for (let i = 0; i < binaryString.length; i++) {
-                        pcmBytes[i] = binaryString.charCodeAt(i);
-                    }
-                } catch (e) {
-                    console.error(`Failed to decode base64: ${e.message}`);
-                    return;
-                }
-            } else {
-                pcmBytes = data.audio;
-            }
-            
-            // Stream PCM data immediately
-            this.streamPCMChunk(pcmBytes);
+
+        // Handle MP3 audio chunks
+        if (data.chunk_type === 'mp3_bytes') {
+            let mp3Bytes = data.audio;
+
+            // Stream MP3 data immediately
+            this.streamMP3Chunk(mp3Bytes);
+            return;
         }
+
+        // Handle unexpected chunk types
+        this.log(`WARNING: Received unexpected chunk type: ${data.chunk_type}`);
+        this.showError(`Unexpected audio chunk type: ${data.chunk_type}`);
+        this.updateStatus('Error processing audio stream');
+        this.finalizeMP3Streaming();
     }
 
-    initPCMStreaming() {
-        this.log('Initializing PCM streaming playback');
+    initMP3Streaming() {
+        this.log('Initializing MP3 streaming playback');
         
         // Resume audio context if suspended
         if (this.playbackContext.state === 'suspended') {
@@ -481,46 +471,35 @@ class VoiceClient {
         this.isStreamingActive = true;
         this.receivedChunkCount = 0;
         this.nextStartTime = this.playbackContext.currentTime;
-        this.pcmQueue = [];
+        this.mp3Queue = [];
         this.totalSamplesQueued = 0;
         
         this.updateStatus('Speaking...');
     }
 
-    streamPCMChunk(pcmBytes) {
+    streamMP3Chunk(mp3Bytes) {
         if (!this.isStreamingActive) {
-            this.log('WARNING: Received PCM chunk without active stream');
-            this.initPCMStreaming();
+            this.log('WARNING: Received MP3 chunk without active stream');
+            this.initMP3Streaming();
         }
         
         this.receivedChunkCount++;
+
+        this.log(`Received MP3 chunk #${this.receivedChunkCount} - size: ${mp3Bytes.byteLength} bytes`);
+        console.log(mp3Bytes);
         
-        // Convert PCM bytes to Float32Array for Web Audio
-        // PCM is 16-bit signed little-endian
-        const int16Array = new Int16Array(pcmBytes.buffer || pcmBytes);
-        const float32Array = new Float32Array(int16Array.length);
-        
-        // Convert 16-bit PCM to float32 (-1.0 to 1.0)
-        for (let i = 0; i < int16Array.length; i++) {
-            float32Array[i] = int16Array[i] / 32768.0;
-        }
-        
-        // Create audio buffer
-        const audioBuffer = this.playbackContext.createBuffer(
-            1, // mono
-            float32Array.length,
-            this.sampleRate
+        // Decode MP3 bytes using Web Audio API
+        this.playbackContext.decodeAudioData(
+            mp3Bytes.slice(), // Create a copy of the array buffer
+            (audioBuffer) => {
+                // Successfully decoded MP3 to audio buffer
+                this.scheduleAudioBuffer(audioBuffer);
+            },
+            (error) => {
+                this.log(`Error decoding MP3 chunk: ${error}`);
+                this.showError('Failed to decode audio chunk');
+            }
         );
-        
-        // Copy data to buffer
-        audioBuffer.copyToChannel(float32Array, 0);
-        
-        // Schedule playback
-        this.scheduleAudioBuffer(audioBuffer);
-        
-        if (this.receivedChunkCount % 10 === 0) {
-            this.log(`Streamed ${this.receivedChunkCount} PCM chunks`);
-        }
     }
 
     scheduleAudioBuffer(audioBuffer) {
@@ -545,12 +524,12 @@ class VoiceClient {
         };
     }
 
-    finalizePCMStreaming() {
+    finalizeMP3Streaming() {
         this.isStreamingActive = false;
         
         // Calculate total duration
         const totalDuration = this.totalSamplesQueued / this.sampleRate;
-        this.log(`PCM streaming complete - ${this.receivedChunkCount} chunks, ${totalDuration.toFixed(2)}s audio`);
+        this.log(`MP3 streaming complete - ${this.receivedChunkCount} chunks, ${totalDuration.toFixed(2)}s audio`);
         
         // Update status after audio finishes playing
         const remainingTime = Math.max(0, this.nextStartTime - this.playbackContext.currentTime);
@@ -569,7 +548,7 @@ class VoiceClient {
         }
         
         // Reset state
-        this.pcmQueue = [];
+        this.mp3Queue = [];
         this.totalSamplesQueued = 0;
     }
 
@@ -1081,7 +1060,7 @@ function closeHelpModal() {
 document.addEventListener('DOMContentLoaded', () => {
     window.voiceClient = new VoiceClient();
     
-    console.log('Voice client initialized with PCM streaming');
+    console.log('Voice client initialized with MP3 streaming');
     console.log('Using Web Audio API for low-latency playback');
-    console.log('PCM format: 24kHz, 16-bit, mono');
+    console.log('MP3 format: 24kHz, mono');
 });
