@@ -159,11 +159,12 @@ def handle_connect() -> None:
     session_id: str = request.sid
     client_ip: str = request.environ.get('REMOTE_ADDR', 'unknown')
     user_agent: str = request.environ.get('HTTP_USER_AGENT', 'unknown')
+    jwt_token: str = request.args.get('jwt', 'unknown')
     
     # Check if client provided a previous session ID for restoration
     previous_session_id: Optional[str] = request.args.get('sessionId')
     
-    logger.info(f"Client connected - ID: {session_id}, IP: {client_ip}, Previous: {previous_session_id}")
+    logger.info(f"Client connected - ID: {session_id}, IP: {client_ip}, token: {jwt_token}, Previous: {previous_session_id}")
     logger.debug(f"User-Agent: {user_agent}")
     
     # Try to restore previous session if provided
@@ -172,14 +173,14 @@ def handle_connect() -> None:
         # Note: In a real implementation, you might want to validate this more thoroughly
     
     # Create session and join room for targeted messaging
-    session: Dict[str, Any] = session_manager.create_session(session_id)
+    session: Dict[str, Any] = session_manager.create_session(session_id, jwt_token)
     join_room(session_id)
     
     # Send connection acknowledgment with client configuration
     config: Dict[str, Any] = {
         'sample_rate': 24000,  # Audio sample rate in Hz (must match OpenAI requirements)
         'chunk_size': 8192,  # Recommended chunk size for streaming
-        'audio_format': 'pcm',  # Expected audio format from client
+        'audio_format': 'mp3',  # Expected audio format from client
         'debug_mode': True,  # Enable client-side debugging
         'rate_limits': {
             'audio_stream': {

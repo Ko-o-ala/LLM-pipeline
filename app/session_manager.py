@@ -146,7 +146,7 @@ class SessionManager:
                 self.session_locks[session_id] = threading.RLock()
             return self.session_locks[session_id]
     
-    def create_session(self, session_id: str) -> Dict[str, Any]:
+    def create_session(self, session_id: str, jwt_token: str) -> Dict[str, Any]:
         """Create a new session with initial state.
         
         Creates a session with default values and stores it in Redis
@@ -155,6 +155,7 @@ class SessionManager:
         
         Args:
             session_id: Unique identifier for the session
+            jwt_token: JWT token for authentication sent from the client
             
         Returns:
             Dict[str, Any]: The newly created session object
@@ -168,6 +169,7 @@ class SessionManager:
         with lock:
             session = {
                 'id': session_id,
+                'jwt_token': jwt_token,  # Placeholder for JWT token
                 'created_at': datetime.now(timezone.utc).isoformat(),
                 'last_activity': datetime.now(timezone.utc).isoformat(),
                 'processing_state': 'pending',
