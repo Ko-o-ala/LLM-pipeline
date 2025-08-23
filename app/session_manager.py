@@ -146,16 +146,18 @@ class SessionManager:
                 self.session_locks[session_id] = threading.RLock()
             return self.session_locks[session_id]
     
-    def create_session(self, session_id: str, jwt_token: str) -> Dict[str, Any]:
-        """Create a new session with initial state.
+    def create_session(self, session_id: str, jwt_token: str, auth_data: Optional[Dict[str, Any]] = None, user_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Create a new session with initial state and authentication data.
         
         Creates a session with default values and stores it in Redis
         (if available) or in-memory storage. The session includes
-        processing state and metadata.
+        processing state, metadata, and authenticated user information.
         
         Args:
             session_id: Unique identifier for the session
             jwt_token: JWT token for authentication sent from the client
+            auth_data: Authentication data from token validation (optional)
+            user_info: Extracted user information from auth_data (optional)
             
         Returns:
             Dict[str, Any]: The newly created session object
@@ -167,9 +169,15 @@ class SessionManager:
         lock = self._get_session_lock(session_id)
         
         with lock:
+            # Extract integrated data for easy access
+            integrated_data = auth_data.get('integrated_data') if auth_data else None
+            
             session = {
                 'id': session_id,
-                'jwt_token': jwt_token,  # Placeholder for JWT token
+                'jwt_token': jwt_token,
+                'auth_data': auth_data or {},
+                'user_info': user_info or {},
+                'integrated_data': integrated_data,  # Store decompressed data separately for easy access
                 'created_at': datetime.now(timezone.utc).isoformat(),
                 'last_activity': datetime.now(timezone.utc).isoformat(),
                 'processing_state': 'pending',
@@ -177,7 +185,12 @@ class SessionManager:
                 'conversation_history': [],
                 'metadata': {
                     'message_count': 0,
-                    'total_duration': 0
+                    'total_duration': 0,
+                    'user_id': user_info.get('user_id') if user_info else None,
+                    'user_name': user_info.get('user_name') if user_info else None,
+                    'authenticated': bool(auth_data),
+                    'has_integrated_data': bool(integrated_data),
+                    'integrated_data_size': len(integrated_data) if isinstance(integrated_data, (dict, list)) else 0
                 }
             }
             
@@ -613,3 +626,37 @@ class SessionManager:
             session['metadata']['message_count'] = 0
             
             return self._update_session(session_id, session)
+    
+    def get_integrated_data(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """Get decompressed integrated data for a session.
+        
+        Retrieves the decompressed integrated data that was obtained during
+        authentication. This data contains user-specific information from
+        the authentication service.
+        
+        Args:
+            session_id: Session to get integrated data for
+            
+        Returns:
+            Optional[Dict]: Decompressed integrated data if available, None otherwise
+            
+        Note:
+            Thread-safe: Uses get_session which handles locking
+        """
+        session = self.get_session(session_id)
+        if not session:
+            return None
+        
+        return session.get('integrated_data')
+    
+    def has_integrated_data(self, session_id: str) -> bool:
+        """Check if a session has integrated data available.
+        
+        Args:
+            session_id: Session to check
+            
+        Returns:
+            bool: True if integrated data is available, False otherwise
+        """
+        integrated_data = self.get_integrated_data(session_id)
+        return integrated_data is not None

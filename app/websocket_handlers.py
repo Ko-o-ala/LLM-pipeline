@@ -46,6 +46,7 @@ from . import socketio
 from .session_manager import SessionManager
 from .audio_buffer import AudioBuffer
 from .voice_processor import VoiceProcessor
+from .auth import validate_jwt_token, extract_user_info, is_token_valid_format
 
 logger = logging.getLogger(__name__)
 
@@ -139,22 +140,27 @@ audio_rate_limiter: RateLimiter = RateLimiter(max_requests=1800, time_window=60)
 
 @socketio.on('connect')
 def handle_connect() -> None:
-    """Handle new client WebSocket connection.
+    """Handle new client WebSocket connection with JWT authentication.
     
     This handler is called when a client establishes a WebSocket connection.
     It performs the following tasks:
-    1. Creates a new session for the client
-    2. Checks for session restoration requests
-    3. Joins the client to their own room for targeted messaging
-    4. Sends configuration and connection acknowledgment
+    1. Validates the JWT token against the authentication service
+    2. Creates a new session for authenticated clients
+    3. Checks for session restoration requests
+    4. Joins the client to their own room for targeted messaging
+    5. Sends configuration and connection acknowledgment
     
     The client receives a 'connected' event with:
     - session_id: Unique identifier for the session
     - config: Audio and rate limit configuration
     - server_time: Server timestamp for synchronization
+    - user_info: Authenticated user information
+    
+    If authentication fails, the connection is rejected with an error event.
     
     Emits:
-        connected: Connection acknowledgment with configuration
+        connected: Connection acknowledgment with configuration (on success)
+        error: Authentication error message (on failure)
     """
     session_id: str = request.sid
     client_ip: str = request.environ.get('REMOTE_ADDR', 'unknown')
@@ -164,16 +170,53 @@ def handle_connect() -> None:
     # Check if client provided a previous session ID for restoration
     previous_session_id: Optional[str] = request.args.get('sessionId')
     
-    logger.info(f"Client connected - ID: {session_id}, IP: {client_ip}, token: {jwt_token}, Previous: {previous_session_id}")
+    logger.info(f"Client connecting - ID: {session_id}, IP: {client_ip}, Previous: {previous_session_id}")
     logger.debug(f"User-Agent: {user_agent}")
+    
+    # Validate JWT token format first
+    if not is_token_valid_format(jwt_token):
+        logger.warning(f"[{session_id}] Invalid JWT token format")
+        emit('error', {
+            'error': 'Authentication required. Please provide a valid JWT token.',
+            'type': 'authentication_error',
+            'code': 'INVALID_TOKEN_FORMAT'
+        })
+        return
+    
+    # Validate JWT token against authentication service
+    try:
+        logger.info(f"[{session_id}] Validating JWT token...")
+        is_valid, auth_data = validate_jwt_token(jwt_token)
+        
+        if not is_valid:
+            logger.warning(f"[{session_id}] JWT token validation failed")
+            emit('error', {
+                'error': 'Authentication failed. Invalid or expired token.',
+                'type': 'authentication_error',
+                'code': 'TOKEN_INVALID'
+            })
+            return
+            
+        # Extract user information
+        user_info = extract_user_info(auth_data) if auth_data else {}
+        logger.info(f"[{session_id}] Authentication successful for user: {user_info.get('user_name', 'unknown')}")
+        
+    except Exception as e:
+        logger.error(f"[{session_id}] Authentication service error: {str(e)}")
+        emit('error', {
+            'error': 'Authentication service temporarily unavailable. Please try again later.',
+            'type': 'authentication_error',
+            'code': 'SERVICE_UNAVAILABLE'
+        })
+        return
     
     # Try to restore previous session if provided
     if previous_session_id and session_manager.get_session(previous_session_id):
         logger.info(f"Attempting to restore session {previous_session_id} for new connection {session_id}")
         # Note: In a real implementation, you might want to validate this more thoroughly
     
-    # Create session and join room for targeted messaging
-    session: Dict[str, Any] = session_manager.create_session(session_id, jwt_token)
+    # Create authenticated session and join room for targeted messaging
+    session: Dict[str, Any] = session_manager.create_session(session_id, jwt_token, auth_data, user_info)
     join_room(session_id)
     
     # Send connection acknowledgment with client configuration
@@ -195,7 +238,8 @@ def handle_connect() -> None:
         'session_id': session_id,
         'status': 'connected',
         'config': config,
-        'server_time': int(time.time() * 1000)
+        'server_time': int(time.time() * 1000),
+        'user_info': user_info
     })
     
     logger.info(f"[{session_id}] Sent config: {config}")
