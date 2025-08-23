@@ -211,10 +211,16 @@ class VoiceProcessor:
                 if conversation_history:
                     logger.debug(f"Using conversation history: {len(conversation_history)} turns")
             
-            # Generate response with conversation context
+            # Get session data for MCP context
+            session_data = None
+            if self.session_manager:
+                session_data = self.session_manager.get_session(session_id)
+            
+            # Generate response with conversation context and MCP
             response_text = self.llm_service.generate_response_sync(
                 prompt=transcription,
-                conversation_history=conversation_history
+                conversation_history=conversation_history,
+                session_data=session_data
             )
             
             if not response_text:

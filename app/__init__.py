@@ -40,6 +40,7 @@ def setup_logging():
         'app.voice_processor',
         'app.speech_service',
         'app.llm_service',
+        'app.mcp_service',
         'socketio',
         'engineio',
         'werkzeug',

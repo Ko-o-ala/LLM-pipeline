@@ -39,6 +39,7 @@ import boto3
 from botocore.exceptions import ClientError
 from flask import current_app
 from dotenv import load_dotenv
+from app.mcp_service import get_mcp_service
 
 # Load environment variables
 load_dotenv()
@@ -72,6 +73,8 @@ class LLMService:
         self.bedrock_client: Optional[boto3.session.Session.client] = None
         self.bedrock_runtime: Optional[boto3.session.Session.client] = None
         self._init_bedrock()
+        self.mcp_service = get_mcp_service()
+        self.use_mcp = os.getenv('USE_MCP', 'true').lower() == 'true'
     
     def _init_bedrock(self) -> None:
         """Initialize AWS Bedrock clients for model access.
@@ -138,7 +141,8 @@ class LLMService:
         conversation_history: Optional[List[Dict[str, str]]] = None,
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
-        system_prompt: Optional[str] = None
+        system_prompt: Optional[str] = None,
+        session_data: Optional[Dict] = None
     ) -> Optional[str]:
         """Generate a response synchronously using Claude.
         
@@ -183,9 +187,27 @@ class LLMService:
             # Prepare messages
             messages = self._prepare_messages(prompt, conversation_history)
             
+            # Enhance prompt with MCP context if enabled
+            mcp_context = ""
+            if self.use_mcp and session_data:
+                try:
+                    # Run async method in sync context
+                    loop = asyncio.new_event_loop()
+                    asyncio.set_event_loop(loop)
+                    _, mcp_context = loop.run_until_complete(
+                        self._enhance_with_mcp_context(prompt, session_data)
+                    )
+                    loop.close()
+                except Exception as e:
+                    logger.warning(f"MCP context enhancement failed: {str(e)}")
+            
             # Prepare system prompt
             if not system_prompt:
                 system_prompt = self._get_default_system_prompt()
+            
+            # Add MCP context to system prompt
+            if mcp_context:
+                system_prompt = f"{system_prompt}\n\n{mcp_context}"
             
             # Prepare request body for Claude
             request_body = {
@@ -232,7 +254,8 @@ class LLMService:
         conversation_history: Optional[List[Dict[str, str]]] = None,
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
-        system_prompt: Optional[str] = None
+        system_prompt: Optional[str] = None,
+        session_data: Optional[Dict] = None
     ) -> Optional[str]:
         """Generate a response asynchronously using Claude.
         
@@ -277,9 +300,27 @@ class LLMService:
             # Prepare messages
             messages = self._prepare_messages(prompt, conversation_history)
             
+            # Enhance prompt with MCP context if enabled
+            mcp_context = ""
+            if self.use_mcp and session_data:
+                try:
+                    # Run async method in sync context
+                    loop = asyncio.new_event_loop()
+                    asyncio.set_event_loop(loop)
+                    _, mcp_context = loop.run_until_complete(
+                        self._enhance_with_mcp_context(prompt, session_data)
+                    )
+                    loop.close()
+                except Exception as e:
+                    logger.warning(f"MCP context enhancement failed: {str(e)}")
+            
             # Prepare system prompt
             if not system_prompt:
                 system_prompt = self._get_default_system_prompt()
+            
+            # Add MCP context to system prompt
+            if mcp_context:
+                system_prompt = f"{system_prompt}\n\n{mcp_context}"
             
             # Prepare request body for Claude
             request_body = {
@@ -330,7 +371,8 @@ class LLMService:
         conversation_history: Optional[List[Dict[str, str]]] = None,
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
-        system_prompt: Optional[str] = None
+        system_prompt: Optional[str] = None,
+        session_data: Optional[Dict] = None
     ) -> AsyncGenerator[str, None]:
         """Stream response generation for lower latency.
         
@@ -376,9 +418,18 @@ class LLMService:
             # Prepare messages
             messages = self._prepare_messages(prompt, conversation_history)
             
+            # Enhance prompt with MCP context if enabled
+            mcp_context = ""
+            if self.use_mcp and session_data:
+                _, mcp_context = await self._enhance_with_mcp_context(prompt, session_data)
+            
             # Prepare system prompt
             if not system_prompt:
                 system_prompt = self._get_default_system_prompt()
+            
+            # Add MCP context to system prompt
+            if mcp_context:
+                system_prompt = f"{system_prompt}\n\n{mcp_context}"
             
             # Prepare request body
             request_body = {
@@ -474,6 +525,48 @@ class LLMService:
         })
         
         return messages
+    
+    async def _enhance_with_mcp_context(self, prompt: str, session_data: Optional[Dict] = None) -> tuple[str, str]:
+        """Enhance prompt with MCP context if enabled.
+        
+        Args:
+            prompt: Original user prompt
+            session_data: Optional session data for user authentication
+            
+        Returns:
+            Tuple of (enhanced_prompt, additional_system_context)
+        """
+        if not self.use_mcp:
+            return prompt, ""
+        
+        try:
+            # Initialize MCP if needed
+            if not self.mcp_service.initialized:
+                await self.mcp_service.initialize(session_data)
+            
+            # Get context based on prompt content
+            context_type = 'full' if any(word in prompt.lower() for word in ['recommend', 'suggest', 'help', 'personalized']) else 'minimal'
+            context = await self.mcp_service.get_context_for_prompt(prompt, context_type)
+            
+            # Format context for system prompt
+            system_context = self.mcp_service.format_context_for_llm(context)
+            
+            # Check if prompt asks about sounds specifically
+            if any(word in prompt.lower() for word in ['sound', 'music', 'noise', 'audio']):
+                # Search for relevant sounds
+                search_query = ' '.join([word for word in prompt.split() if word.lower() not in ['the', 'a', 'an', 'for', 'to']])
+                sound_results = await self.mcp_service.execute_tool('search_sounds', {'query': search_query})
+                if sound_results.success and sound_results.data:
+                    sounds = sound_results.data.get('sounds', [])
+                    if sounds:
+                        sound_context = f"\nAvailable sounds matching your request: {', '.join([s.get('name', 'Unknown') for s in sounds[:3]])}"
+                        system_context += sound_context
+            
+            return prompt, system_context
+            
+        except Exception as e:
+            logger.warning(f"Failed to enhance with MCP context: {str(e)}")
+            return prompt, ""
     
     def _get_default_system_prompt(self) -> str:
         """Get default system prompt optimized for voice interaction.
