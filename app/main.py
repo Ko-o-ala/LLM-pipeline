@@ -1,6 +1,6 @@
 import os
 import logging
-from flask import Blueprint, render_template, jsonify, current_app
+from flask import Blueprint, render_template, jsonify, current_app, request
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
@@ -12,6 +12,11 @@ main_bp = Blueprint('main', __name__)
 def index():
     """Serve the main application page."""
     return render_template('index.html')
+
+@main_bp.route('/embedded')
+def embedded():
+    """Serve the embedded client page for IoT/embedded devices."""
+    return render_template('embedded.html')
 
 @main_bp.route('/health')
 def health_check():
@@ -66,6 +71,123 @@ def config_status():
     }
     
     return jsonify(config_items)
+
+@main_bp.route('/api/dev/sessions')
+def get_active_sessions():
+    """Get list of active WebSocket sessions for testing."""
+    if not current_app.debug:
+        return jsonify({'error': 'Not available in production'}), 403
+    
+    try:
+        from .websocket_handlers import session_manager
+        
+        # Get all active sessions
+        all_sessions = []
+        session_data = session_manager.sessions if hasattr(session_manager, 'sessions') else {}
+        
+        for session_id, session in session_data.items():
+            session_info = {
+                'id': session_id,
+                'connected_at': session.get('created_at', 0),
+                'user_name': session.get('user_info', {}).get('user_name', 'Unknown'),
+                'packet_count': session.get('packet_count', 0),
+                'total_bytes': session.get('total_bytes', 0),
+                'last_activity': session.get('last_activity', 0)
+            }
+            all_sessions.append(session_info)
+        
+        return jsonify({
+            'sessions': all_sessions,
+            'total': len(all_sessions)
+        })
+        
+    except Exception as e:
+        logger.error(f"Error getting sessions: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+@main_bp.route('/api/dev/disconnect-all/silent', methods=['GET', 'POST'])
+def disconnect_all_sessions_silent():
+    """Disconnect all active WebSocket sessions for testing."""
+    if not current_app.debug:
+        return jsonify({'error': 'Not available in production'}), 403
+    
+    try:
+        from .websocket_handlers import server_initiated_disconnect, session_manager
+        
+        # Get all active sessions
+        session_data = session_manager.sessions if hasattr(session_manager, 'sessions') else {}
+        session_ids = list(session_data.keys())
+        
+        if not session_ids:
+            return jsonify({
+                'message': 'No active sessions to disconnect',
+                'disconnected': 0
+            })
+
+        # Disconnect all sessions
+        disconnected_count = 0
+        reason = "silent"
+        message = "User got silent"
+
+        for session_id in session_ids:
+            try:
+                server_initiated_disconnect(session_id, reason, message)
+                disconnected_count += 1
+                logger.info(f"Dev test: Disconnected session {session_id} - reason: {reason}")
+            except Exception as e:
+                logger.error(f"Failed to disconnect session {session_id}: {str(e)}")
+
+        return jsonify({
+            'message': f'Triggered disconnect for {disconnected_count} sessions',
+            'disconnected': disconnected_count,
+            'reason': reason
+        })
+
+    except Exception as e:
+        logger.error(f"Error disconnecting all sessions: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+@main_bp.route('/api/dev/disconnect-all/sound', methods=['GET', 'POST'])
+def disconnect_all_sessions_sound():
+    """Disconnect all active WebSocket sessions for testing."""
+    if not current_app.debug:
+        return jsonify({'error': 'Not available in production'}), 403
+
+    try:
+        from .websocket_handlers import server_initiated_disconnect, session_manager
+
+        # Get all active sessions
+        session_data = session_manager.sessions if hasattr(session_manager, 'sessions') else {}
+        session_ids = list(session_data.keys())
+
+        if not session_ids:
+            return jsonify({
+                'message': 'No active sessions to disconnect',
+                'disconnected': 0
+            })
+
+        # Disconnect all sessions
+        disconnected_count = 0
+        reason = "sound"
+        message = "User demanded sound mode"
+
+        for session_id in session_ids:
+            try:
+                server_initiated_disconnect(session_id, reason, message)
+                disconnected_count += 1
+                logger.info(f"Dev test: Disconnected session {session_id} - reason: {reason}")
+            except Exception as e:
+                logger.error(f"Failed to disconnect session {session_id}: {str(e)}")
+
+        return jsonify({
+            'message': f'Triggered disconnect for {disconnected_count} sessions',
+            'disconnected': disconnected_count,
+            'reason': reason
+        })
+
+    except Exception as e:
+        logger.error(f"Error disconnecting all sessions: {str(e)}")
+        return jsonify({'error': str(e)}), 500
 
 @main_bp.errorhandler(404)
 def not_found(error):
