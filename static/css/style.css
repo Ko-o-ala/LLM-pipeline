@@ -80,6 +80,62 @@ body {
     background: #ff6b6b;
 }
 
+.jwt-input-container {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #fff;
+    font-size: 0.9rem;
+}
+
+.jwt-input-container label {
+    font-weight: 500;
+}
+
+.jwt-input-container input {
+    flex: 1;
+    min-width: 300px;
+    padding: 8px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font-size: 0.9rem;
+    backdrop-filter: blur(10px);
+}
+
+.jwt-input-container input::placeholder {
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.jwt-input-container input:focus {
+    outline: none;
+    border-color: #4ecdc4;
+    background: rgba(255, 255, 255, 0.15);
+}
+
+.connect-button {
+    padding: 8px 16px;
+    border: none;
+    border-radius: 8px;
+    background: linear-gradient(45deg, #4ecdc4, #44a08d);
+    color: white;
+    font-size: 0.9rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.3s ease;
+}
+
+.connect-button:hover {
+    background: linear-gradient(45deg, #44a08d, #4ecdc4);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(78, 205, 196, 0.3);
+}
+
+.connect-button:active {
+    transform: translateY(0);
+}
+
 @keyframes pulse {
     0% { opacity: 1; }
     50% { opacity: 0.5; }
@@ -507,6 +563,17 @@ body {
         flex-direction: column;
         gap: 15px;
         text-align: center;
+    }
+    
+    .jwt-input-container {
+        flex-direction: column;
+        gap: 8px;
+        width: 100%;
+    }
+    
+    .jwt-input-container input {
+        min-width: auto;
+        width: 100%;
     }
     
     .logo h1 {

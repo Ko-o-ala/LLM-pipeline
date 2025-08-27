@@ -151,143 +151,7 @@ class VoiceProcessor:
             # Clean up the loop
             loop.close()
 
-    def _process_audio_sync(
-        self,
-        audio_data: bytes,
-        session_id: str,
-        language: Optional[str] = None
-    ) -> None:
-        """Synchronous audio processing pipeline implementation.
-        
-        This method implements the actual processing pipeline in a synchronous
-        manner for compatibility with eventlet. It's designed to run in a
-        separate thread to avoid blocking the main event loop.
-        
-        The pipeline consists of three sequential stages:
-        1. STT: Convert audio to text using OpenAI Whisper
-        2. LLM: Generate response using AWS Bedrock Claude
-        3. TTS: Convert response to audio using OpenAI TTS
-        
-        Each stage has error handling and triggers appropriate callbacks.
-        
-        Args:
-            audio_data: Raw audio bytes to process
-            session_id: Session identifier for callbacks and state tracking
-            language: Optional language for STT
-        
-        Raises:
-            ValueError: If any stage fails to produce output
-            Exception: Any other processing errors
-        """
-        session = None  # Initialize session variable for error handling
-        try:
-            # Track this session as actively processing
-            self.active_sessions.add(session_id)
-            
-            # Get session for state tracking if available
-            if self.session_manager:
-                session = self.session_manager.get_session(session_id)
-            
-            # Step 1: Speech-to-Text Processing
-            logger.info(f"Starting STT for session {session_id}")
-            transcription = self.speech_service.transcribe_audio_sync(audio_data, language)
-            
-            if not transcription:
-                raise ValueError("Failed to transcribe audio - no text returned from STT service")
-            
-            logger.info(f"Transcription complete: '{transcription[:50]}'...")
-            
-            # Trigger transcription callback for UI update
-            if self.on_transcription:
-                self.on_transcription(session_id, transcription)
-            
-            # Step 2: Language Model Processing
-            logger.info(f"Starting LLM processing for session {session_id}")
-            
-            # Get conversation history for context
-            conversation_history = None
-            if self.session_manager:
-                conversation_history = self.session_manager.get_conversation_history(session_id)
-                if conversation_history:
-                    logger.debug(f"Using conversation history: {len(conversation_history)} turns")
-            
-            # Get session data for MCP context
-            session_data = None
-            if self.session_manager:
-                session_data = self.session_manager.get_session(session_id)
-            
-            # Generate response with conversation context and MCP
-            response_text = self.llm_service.generate_response_sync(
-                prompt=transcription,
-                conversation_history=conversation_history,
-                session_data=session_data
-            )
-            
-            if not response_text:
-                raise ValueError("Failed to generate LLM response - no text returned from Bedrock")
-            
-            logger.info(f"LLM response complete: {response_text[:50]}...")
-            
-            # Trigger LLM response callback for UI update
-            if self.on_llm_response:
-                self.on_llm_response(session_id, response_text)
-            
-            # Store conversation turn in session history
-            if self.session_manager:
-                try:
-                    self.session_manager.add_conversation_turn(session_id, transcription, response_text)
-                    logger.debug(f"Added conversation turn to session {session_id}")
-                except Exception as e:
-                    logger.error(f"Failed to store conversation turn: {str(e)}")
-            
-            # Step 3: Text-to-Speech Synthesis
-            logger.info(f"Starting TTS for session {session_id}")
-            
-            # Convert response text to speech audio
-            audio_data = self.speech_service.text_to_speech_sync(response_text)
-            if audio_data and self.on_tts_audio:
-                # Trigger TTS callback to stream audio to client
-                self.on_tts_audio(session_id, audio_data)
-            self.on_tts_audio(session_id, b'')  # Send empty bytes to indicate end of stream
-            
-            logger.info(f"Voice processing complete for session {session_id}")
-            
-        except Exception as e:
-            # Log detailed error for debugging
-            logger.error(f"Error in voice processing pipeline for session {session_id}: {str(e)}", exc_info=True)
-            
-            # Determine error type and stage
-            error_details = {
-                'message': str(e),
-                'type': 'pipeline_error',
-                'stage': 'unknown'
-            }
-            
-            # Identify which stage failed based on session state
-            if session and session.get('processing_state') == 'processing_stt':
-                error_details['stage'] = 'stt'
-                error_details['type'] = 'transcription_error'
-            elif session and session.get('processing_state') == 'transcription_complete':
-                error_details['stage'] = 'llm'
-                error_details['type'] = 'llm_error'
-            elif session and session.get('processing_state') == 'llm_complete':
-                error_details['stage'] = 'tts'
-                error_details['type'] = 'tts_error'
-            
-            # Check for specific error types
-            if 'openai' in str(e).lower() or 'whisper' in str(e).lower():
-                error_details['service'] = 'openai'
-            elif 'bedrock' in str(e).lower() or 'claude' in str(e).lower():
-                error_details['service'] = 'bedrock'
-            
-            # Trigger error callback with detailed information
-            if self.on_error:
-                self.on_error(session_id, error_details)
-        
-        finally:
-            # Always clean up session from active set
-            self.active_sessions.discard(session_id)
-    
+
     async def _process_audio_async(
         self,
         audio_data: bytes,
@@ -341,27 +205,32 @@ class VoiceProcessor:
 
             # Get conversation history for context
             conversation_history = None
+            session_data = None
             if self.session_manager:
                 conversation_history = self.session_manager.get_conversation_history(session_id)
                 if conversation_history:
                     logger.debug(f"Using conversation history: {len(conversation_history)} turns")
+                # Get session data for MCP context
+                session_data = self.session_manager.get_session(session_id)
             
             # Use streaming for faster perceived response time
             response_text = ""
             async for chunk in self.llm_service.generate_response_stream(
                 prompt=transcription,
-                conversation_history=conversation_history
+                conversation_history=conversation_history,
+                session_data=session_data
             ):
                 response_text += chunk
                 # Don't send partial updates during streaming - let frontend handle complete response
-            
+
             if not response_text:
                 # Fallback to non-streaming
                 response_text = await self.llm_service.generate_response(
                     prompt=transcription,
-                    conversation_history=conversation_history
+                    conversation_history=conversation_history,
+                    session_data=session_data
                 )
-                
+
                 if not response_text:
                     raise ValueError("Failed to generate LLM response")
             
@@ -510,28 +379,33 @@ class VoiceProcessor:
             
             # Get conversation history for context
             conversation_history = None
+            session_data = None
             if self.session_manager:
                 conversation_history = self.session_manager.get_conversation_history(session_id)
                 if conversation_history:
                     logger.info(f"Retrieved {len(conversation_history)} conversation turns for session {session_id}")
                     logger.debug(f"Conversation history: {conversation_history}")
+                # Get session data for MCP context
+                session_data = self.session_manager.get_session(session_id)
             
             # Use streaming for faster perceived response time
             response_text = ""
             async for chunk in self.llm_service.generate_response_stream(
                 prompt=text,
-                conversation_history=conversation_history
+                conversation_history=conversation_history,
+                session_data=session_data
             ):
                 response_text += chunk
                 # Don't send partial updates - let frontend handle complete response
-            
+
             if not response_text:
                 # Fallback to non-streaming
                 response_text = await self.llm_service.generate_response(
                     prompt=text,
-                    conversation_history=conversation_history
+                    conversation_history=conversation_history,
+                    session_data=session_data
                 )
-                
+
                 if not response_text:
                     raise ValueError("Failed to generate LLM response")
             

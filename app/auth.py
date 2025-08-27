@@ -95,7 +95,7 @@ def validate_jwt_token(jwt_token: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
     Raises:
         Exception: For network errors or unexpected response formats
     """
-    if not jwt_token or jwt_token == 'unknown':
+    if not jwt_token or jwt_token == '' or jwt_token.lower() == 'unknown':
         logger.warning("Empty or unknown JWT token provided")
         return False, None
     
@@ -116,7 +116,7 @@ def validate_jwt_token(jwt_token: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
         
         logger.debug(f"Auth response status: {response.status_code}")
         
-        if response.status_code == 200:
+        if response.status_code == 200 or response.status_code == 201:
             try:
                 response_data = response.json()
                 
@@ -146,7 +146,7 @@ def validate_jwt_token(jwt_token: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
                         'integrated_data_raw': integrated_data_raw,
                         'integrated_data': decompressed_data,
                         'compression_info': compression_info,
-                        'validated_at': datetime.utcnow().isoformat()
+                        'validated_at': datetime.now().isoformat()
                     }
                 else:
                     # Success field is False - invalid token
@@ -235,17 +235,24 @@ def is_token_valid_format(jwt_token: str) -> bool:
     Returns:
         bool: True if token format appears valid, False otherwise
     """
-    if not jwt_token or jwt_token == 'unknown':
+    if not jwt_token or jwt_token == '' or jwt_token.lower() == 'unknown':
         return False
-        
-    # Basic JWT format check - should have 3 parts separated by dots
-    parts = jwt_token.split('.')
-    if len(parts) != 3:
-        return False
-        
-    # Check that parts are not empty
-    for part in parts:
-        if not part.strip():
-            return False
             
     return True
+
+
+if __name__ == "__main__":
+    # Example usage
+    test_token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJtaW5obzE5OTEiLCJzdWIiOiI2ODk3MjZhZDlkY2Y1YzlhMDA0MGM4MTMiLCJpYXQiOjE3NTU2NDQyMzAsImV4cCI6MTc4NzIwMTgzMH0.7wFf4umhIpYeVonCxIYHFfLYmread_jhxg8Cjminhlk"
+
+    if is_token_valid_format(test_token):
+        print("Token format looks valid")
+        valid, auth_info = validate_jwt_token(test_token)
+        print("Token valid:", valid)
+        if valid:
+            user_info = extract_user_info(auth_info)
+            print("User Info:", user_info)
+        else:
+            print("Invalid token")
+    else:
+        print("Token format is invalid")

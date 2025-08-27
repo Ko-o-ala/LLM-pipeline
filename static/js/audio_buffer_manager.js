@@ -15,7 +15,7 @@ class AudioBufferManager {
         this.gainNode = gainNode;
         
         // Buffering settings - increased for better stability
-        this.minBufferSize = 5;  // Minimum chunks before starting playback
+        this.minBufferSize = 20;  // Minimum chunks before starting playback
         this.maxBufferSize = 30; // Maximum chunks to buffer
         this.reorderWindowSize = 15; // Window for reordering out-of-order packets
         

@@ -32,7 +32,7 @@ The core flow is: `Audio Input → STT → LLM → TTS → Audio Output`
 
 ### Client Implementations
 1. **Web Client** (`static/js/voice_client_streaming.js`): Full-featured web UI with settings panel
-2. **Embedded Client** (`static/js/embedded_voice_client.js`): Minimal logging-based client for embedded devices
+2. **Embedded Client** (`everyting inside "client/" directory`):
    - Automatic voice activity detection (VAD)
    - 3-second silence detection for automatic recording stop
    - No UI elements, console logging only
@@ -144,7 +144,7 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 - `conversation_cleared`: Confirmation of cleared history
 - `session_restored`: Session restoration status
 - `recording_stopped`: Recording stop acknowledgment with stats
-- `assistant_interrupted`: Confirmation of assistant interruption (barge-in)
+- `server_disconnect`: Server-initiated disconnect with reason
 - `test_response`: Binary test responses (debug)
 - `ping_flush`: Connection flush ping (internal)
 

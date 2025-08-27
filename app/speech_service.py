@@ -99,62 +99,7 @@ class SpeechService:
         except Exception as e:
             logger.error(f"Failed to initialize OpenAI client: {str(e)}")
             self.client = None
-    
-    def transcribe_audio_sync(self, audio_data: bytes, language: Optional[str] = None) -> Optional[str]:
-        """Transcribe audio to text synchronously using Whisper.
-        
-        This method is designed for eventlet compatibility, making blocking
-        calls to the OpenAI API. It converts audio data to text with high
-        accuracy across multiple languages.
-        
-        The audio is sent as a file-like object to the Whisper API, which
-        automatically detects the language if not specified.
-        
-        Args:
-            audio_data: Audio bytes in supported format (WAV, MP3, WebM, etc.)
-                       WAV format is preferred for best compatibility
-            language: Optional ISO 639-1 language code (e.g., 'en', 'es', 'fr')
-                     If not provided, Whisper will auto-detect the language
-        
-        Returns:
-            Optional[str]: Transcribed text if successful, None if failed
-            
-        Note:
-            - Maximum file size: 25MB
-            - Supported formats: mp3, mp4, mpeg, mpga, m4a, wav, webm
-            - Whisper model used is configurable via OPENAI_WHISPER_MODEL
-        """
-        if not self.client:
-            self._init_client()
-            if not self.client:
-                logger.error("OpenAI client not initialized")
-                return None
-        
-        try:
-            # Create a file-like object from audio data
-            audio_file = io.BytesIO(audio_data)
-            audio_file.name = "audio.wav"  # OpenAI requires a filename with extension
-            
-            # Prepare transcription parameters
-            params: Dict[str, Any] = {
-                "model": "whisper-1",  # Currently the only available model
-                "file": audio_file
-            }
-            
-            # Add language hint if provided (improves accuracy)
-            if language:
-                params["language"] = language
-            
-            # Use synchronous API
-            response = self.client.audio.transcriptions.create(**params)
-            
-            # Whisper returns a Transcription object with 'text' attribute
-            return response.text
-            
-        except Exception as e:
-            logger.error(f"Error transcribing audio: {str(e)}", exc_info=True)
-            return None
-    
+
     async def transcribe_audio(self, audio_data: bytes, language: Optional[str] = None) -> Optional[str]:
         """Transcribe audio to text asynchronously using Whisper.
         
@@ -209,70 +154,7 @@ class SpeechService:
         except Exception as e:
             logger.error(f"Transcription failed: {str(e)}")
             return None
-    
-    def text_to_speech_sync(self, text: str, voice: Optional[str] = None) -> Optional[bytes]:
-        """Convert text to speech synchronously using OpenAI TTS.
-        
-        Generates natural-sounding speech from text using OpenAI's TTS models.
-        This synchronous version is designed for eventlet compatibility.
-        
-        The TTS API supports multiple voices with different characteristics:
-        - alloy: Neutral and balanced
-        - echo: Smooth and calming  
-        - fable: Expressive and animated
-        - onyx: Deep and authoritative
-        - nova: Warm and friendly
-        - shimmer: Clear and energetic
-        
-        Args:
-            text: Text to convert to speech (max 4096 characters)
-            voice: Optional voice selection (default: from config or 'alloy')
-        
-        Returns:
-            Optional[bytes]: MP3 audio data if successful, None if failed
-            
-        Note:
-            - Model options: 'tts-1' (faster) or 'tts-1-hd' (higher quality)
-            - Output format is MP3 for streaming compatibility
-            - Maximum text length: 4096 characters
-        """
-        if not self.client:
-            self._init_client()
-            if not self.client:
-                logger.error("OpenAI client not initialized")
-                return None
-        
-        try:
-            # Use configured voice or default
-            voice = voice or \
-                   (current_app.config.get('OPENAI_TTS_VOICE') if current_app else None) or \
-                   os.getenv('OPENAI_TTS_VOICE', 'alloy')
-            model = (current_app.config.get('OPENAI_TTS_MODEL') if current_app else None) or \
-                   os.getenv('OPENAI_TTS_MODEL', 'tts-1')
-            
-            # Validate text length
-            if len(text) > 4096:
-                logger.warning(f"Text too long ({len(text)} chars), truncating to 4096")
-                text = text[:4096]
-            
-            # Generate speech synchronously
-            response = self.client.audio.speech.create(
-                model=model,
-                voice=voice,
-                input=text,
-                response_format="mp3"  # MP3 for streaming
-            )
-            
-            # Get audio data from response
-            audio_data = response.content
-            
-            logger.info(f"TTS successful: {len(audio_data)} bytes generated for {len(text)} chars")
-            return audio_data
-            
-        except Exception as e:
-            logger.error(f"TTS failed: {str(e)}", exc_info=True)
-            return None
-    
+
     async def text_to_speech(self, text: str, voice: Optional[str] = None) -> Optional[bytes]:
         """Convert text to speech asynchronously using OpenAI TTS.
         

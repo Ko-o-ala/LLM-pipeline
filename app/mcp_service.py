@@ -34,8 +34,6 @@ import time
 # Load environment variables
 load_dotenv()
 
-logger = logging.getLogger(__name__)
-
 
 class MCPToolResponse(BaseModel):
     """Standard response format for MCP tools."""
@@ -52,7 +50,7 @@ class KoOalaClient:
     for all KoOala API endpoints.
     """
     
-    def __init__(self, base_url: str = None, api_key: str = None):
+    def __init__(self, base_url: str = None):
         """Initialize KoOala API client.
         
         Args:
@@ -60,16 +58,16 @@ class KoOalaClient:
             api_key: API key for authentication (default from env)
         """
         self.base_url = base_url or os.getenv('KOOALA_API_URL', 'https://kooala.tassoo.uk')
-        self.api_key = api_key or os.getenv('KOOALA_API_KEY', '')
-        self.session_token = None
         self.user_id = None
         self._cache = {}
         self._cache_ttl = 300  # 5 minutes cache TTL
+        self.logger = logging.getLogger('KoOalaClient')
         
     async def _make_request(
         self,
         method: str,
         endpoint: str,
+        session_token: str = None,
         data: Optional[Dict] = None,
         params: Optional[Dict] = None,
         use_cache: bool = False
@@ -79,6 +77,7 @@ class KoOalaClient:
         Args:
             method: HTTP method (GET, POST, PATCH, etc.)
             endpoint: API endpoint path
+            session_token: session token for auth
             data: Request body data
             params: Query parameters
             use_cache: Whether to use cached response
@@ -86,6 +85,9 @@ class KoOalaClient:
         Returns:
             Response data or None if error
         """
+        if not session_token:
+            self.logger.warning("No session token provided for KoOala API request")
+
         url = f"{self.base_url}{endpoint}"
         
         # Check cache for GET requests
@@ -94,19 +96,11 @@ class KoOalaClient:
             if cache_key in self._cache:
                 cached_data, cached_time = self._cache[cache_key]
                 if time.time() - cached_time < self._cache_ttl:
-                    logger.debug(f"Using cached response for {endpoint}")
+                    self.logger.debug(f"Using cached response for {endpoint}")
                     return cached_data
         
-        headers = {
-            'Content-Type': 'application/json'
-        }
-        
-        # Add authentication headers
-        if self.api_key:
-            headers['X-API-Key'] = self.api_key
-        if self.session_token:
-            headers['Authorization'] = f'Bearer {self.session_token}'
-        
+        headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {session_token}'}
+
         try:
             async with httpx.AsyncClient() as client:
                 response = await client.request(
@@ -127,78 +121,36 @@ class KoOalaClient:
                     
                     return response_data
                 else:
-                    logger.error(f"KoOala API error: {response.status_code} - {response.text}")
+                    self.logger.error(f"KoOala API error: {response.status_code} - {response.text}")
                     return None
                     
         except Exception as e:
-            logger.error(f"Request to KoOala API failed: {str(e)}")
+            self.logger.error(f"Request to KoOala API failed: {str(e)}")
             return None
-    
-    async def login(self, email: str, password: str) -> bool:
-        """Authenticate with KoOala API.
-        
-        Args:
-            email: User email
-            password: User password
-            
-        Returns:
-            True if login successful, False otherwise
-        """
-        response = await self._make_request(
-            'POST',
-            '/users/login',
-            data={'email': email, 'password': password}
-        )
-        
-        if response and 'token' in response:
-            self.session_token = response['token']
-            self.user_id = response.get('userId')
-            logger.info(f"Successfully authenticated with KoOala API for user {self.user_id}")
-            return True
-        return False
-    
-    async def get_user_profile(self) -> Optional[Dict]:
+
+    async def get_user_profile(self, session_token: str) -> Optional[Dict]:
         """Get current user profile information."""
-        return await self._make_request('GET', '/users/profile', use_cache=True)
+        return await self._make_request('GET', '/users/profile', session_token=session_token, use_cache=True)
     
-    async def get_user_survey(self) -> Optional[Dict]:
+    async def get_user_survey(self, session_token: str) -> Optional[Dict]:
         """Get user's survey responses."""
-        return await self._make_request('GET', '/users/survey/result', use_cache=True)
+        return await self._make_request('GET', '/users/survey/result', session_token=session_token, use_cache=True)
     
-    async def get_user_sounds(self) -> Optional[List[Dict]]:
-        """Get user's preferred sounds."""
-        response = await self._make_request('GET', '/users/sounds', use_cache=True)
-        return response.get('sounds', []) if response else None
+    async def get_user_sounds(self, session_token: str) -> Optional[List[Dict]]:
+        """Get user's saved sounds."""
+        return await self._make_request('GET', '/users/sounds', session_token=session_token, use_cache=True)
     
-    async def search_sounds(self, query: str, category: Optional[str] = None) -> Optional[List[Dict]]:
-        """Search for sounds in the catalog.
-        
-        Args:
-            query: Search query
-            category: Optional category filter
-            
-        Returns:
-            List of matching sounds
-        """
+    async def search_sounds(self, query: str, category: Optional[str] = None, session_token: str = None) -> Optional[List[Dict]]:
+        """Search for sounds in the catalog."""
         params = {'q': query}
         if category:
             params['category'] = category
-        
-        response = await self._make_request('GET', '/sounds/search', params=params)
-        return response.get('results', []) if response else None
+        return await self._make_request('GET', '/sounds/search', session_token=session_token, params=params, use_cache=True)
     
-    async def get_user_chats(self, limit: int = 10) -> Optional[List[Dict]]:
-        """Get user's recent chat history.
-        
-        Args:
-            limit: Maximum number of chats to retrieve
-            
-        Returns:
-            List of chat messages
-        """
+    async def get_user_chats(self, limit: int = 10, session_token: str = None) -> Optional[List[Dict]]:
+        """Get user's chat history."""
         params = {'limit': limit}
-        response = await self._make_request('GET', '/chats/history', params=params)
-        return response.get('chats', []) if response else None
+        return await self._make_request('GET', '/users/chats', session_token=session_token, params=params, use_cache=False)
 
 
 class MCPServer:
@@ -216,6 +168,8 @@ class MCPServer:
         """
         self.client = kooala_client or KoOalaClient()
         self.tools = self._register_tools()
+        self.logger = logging.getLogger('MCPServer')
+        self.jwt_token = None
         self.authenticated = False
         
     def _register_tools(self) -> Dict[str, callable]:
@@ -231,26 +185,25 @@ class MCPServer:
             'get_chat_history': self.get_chat_history,
             'get_recommended_content': self.get_recommended_content
         }
-    
-    async def initialize(self, credentials: Optional[Dict[str, str]] = None) -> bool:
-        """Initialize MCP server with authentication.
+
+    async def initialize(self, jwt_token: str = None) -> bool:
+        """Initialize the MCP server with JWT token.
         
         Args:
-            credentials: Optional dict with 'email' and 'password'
+            jwt_token: JWT token for authentication
             
         Returns:
             True if initialization successful
         """
-        if credentials:
-            self.authenticated = await self.client.login(
-                credentials['email'],
-                credentials['password']
-            )
+        if jwt_token:
+            self.jwt_token = jwt_token
+            self.authenticated = True
+            self.logger.info("MCPServer initialized with JWT token")
+            return True
         else:
-            # Try to use API key authentication
-            self.authenticated = self.client.api_key is not None
-        
-        return self.authenticated
+            self.logger.warning("MCPServer initialized without JWT token")
+            self.authenticated = False
+            return False
     
     async def get_user_context(self, **kwargs) -> MCPToolResponse:
         """Get comprehensive user context including profile and preferences.
@@ -260,19 +213,17 @@ class MCPServer:
         """
         try:
             # Fetch user data in parallel
-            profile_task = self.client.get_user_profile()
-            survey_task = self.client.get_user_survey()
-            sounds_task = self.client.get_user_sounds()
-            
-            profile, survey, sounds = await asyncio.gather(
-                profile_task, survey_task, sounds_task
+            profile_task = self.client.get_user_profile(self.jwt_token)
+            survey_task = self.client.get_user_survey(self.jwt_token)
+
+            profile, survey = await asyncio.gather(
+                profile_task, survey_task
             )
             
             context = {
                 'profile': profile,
                 'survey_responses': survey,
-                'preferred_sounds': sounds,
-                'timestamp': datetime.utcnow().isoformat()
+                'timestamp': datetime.now().isoformat()
             }
             
             return MCPToolResponse(
@@ -282,7 +233,7 @@ class MCPServer:
             )
             
         except Exception as e:
-            logger.error(f"Failed to get user context: {str(e)}")
+            self.logger.error(f"Failed to get user context: {str(e)}")
             return MCPToolResponse(
                 success=False,
                 error=str(e),
@@ -300,7 +251,7 @@ class MCPServer:
             List of matching sounds with metadata
         """
         try:
-            results = await self.client.search_sounds(query, category)
+            results = await self.client.search_sounds(query, category, self.jwt_token)
             
             return MCPToolResponse(
                 success=True,
@@ -309,7 +260,7 @@ class MCPServer:
             )
             
         except Exception as e:
-            logger.error(f"Sound search failed: {str(e)}")
+            self.logger.error(f"Sound search failed: {str(e)}")
             return MCPToolResponse(
                 success=False,
                 error=str(e),
@@ -323,8 +274,8 @@ class MCPServer:
         preferences for sleep sounds, categories, and features.
         """
         try:
-            survey = await self.client.get_user_survey()
-            sounds = await self.client.get_user_sounds()
+            survey = await self.client.get_user_survey(self.jwt_token)
+            sounds = await self.client.get_user_sounds(self.jwt_token)
             
             preferences = {
                 'survey_data': survey,
@@ -341,7 +292,7 @@ class MCPServer:
             )
             
         except Exception as e:
-            logger.error(f"Failed to get user preferences: {str(e)}")
+            self.logger.error(f"Failed to get user preferences: {str(e)}")
             return MCPToolResponse(
                 success=False,
                 error=str(e),
@@ -358,7 +309,7 @@ class MCPServer:
             Recent chat messages for context
         """
         try:
-            chats = await self.client.get_user_chats(limit)
+            chats = await self.client.get_user_chats(limit, self.jwt_token)
             
             return MCPToolResponse(
                 success=True,
@@ -367,7 +318,7 @@ class MCPServer:
             )
             
         except Exception as e:
-            logger.error(f"Failed to get chat history: {str(e)}")
+            self.logger.error(f"Failed to get chat history: {str(e)}")
             return MCPToolResponse(
                 success=False,
                 error=str(e),
@@ -382,9 +333,9 @@ class MCPServer:
         """
         try:
             # Get user data for recommendations
-            profile = await self.client.get_user_profile()
-            survey = await self.client.get_user_survey()
-            sounds = await self.client.get_user_sounds()
+            profile = await self.client.get_user_profile(self.jwt_token)
+            survey = await self.client.get_user_survey(self.jwt_token)
+            sounds = await self.client.get_user_sounds(self.jwt_token)
             
             # Generate recommendations based on user data
             recommendations = {
@@ -401,7 +352,7 @@ class MCPServer:
             )
             
         except Exception as e:
-            logger.error(f"Failed to get recommendations: {str(e)}")
+            self.logger.error(f"Failed to get recommendations: {str(e)}")
             return MCPToolResponse(
                 success=False,
                 error=str(e),
@@ -443,7 +394,7 @@ class MCPServer:
         
         # Search for sounds in new categories
         for category in new_categories[:3]:  # Limit to 3 recommendations
-            sounds = await self.client.search_sounds('', category=category)
+            sounds = await self.client.search_sounds('', category=category, session_token=self.jwt_token)
             if sounds:
                 recommendations.append({
                     'category': category,
@@ -496,44 +447,36 @@ class MCPService:
     def __init__(self):
         """Initialize MCP Service."""
         self.server = MCPServer()
+        self.logger = logging.getLogger('MCPService')
         self.initialized = False
         
     async def initialize(self, user_session: Optional[Dict] = None) -> bool:
         """Initialize MCP service with user session.
         
         Args:
-            user_session: Optional user session data with credentials
+            user_session: Optional user session data with JWT token
             
         Returns:
             True if initialization successful
         """
         try:
-            # Try to authenticate with provided session or environment credentials
-            if user_session and 'email' in user_session:
-                credentials = {
-                    'email': user_session['email'],
-                    'password': user_session.get('password')
-                }
-            else:
-                # Use environment variables as fallback
-                email = os.getenv('KOOALA_USER_EMAIL')
-                password = os.getenv('KOOALA_USER_PASSWORD')
-                if email and password:
-                    credentials = {'email': email, 'password': password}
-                else:
-                    credentials = None
+            # Get JWT token from session data
+            jwt_token = None
+            if user_session:
+                jwt_token = user_session.get('jwt_token')
             
-            self.initialized = await self.server.initialize(credentials)
+            # Initialize server with JWT token
+            self.initialized = await self.server.initialize(jwt_token)
             
             if self.initialized:
-                logger.info("MCP Service initialized successfully")
+                self.logger.info("MCP Service initialized successfully")
             else:
-                logger.warning("MCP Service initialized without authentication")
+                self.logger.warning("MCP Service initialized without authentication")
             
             return self.initialized
             
         except Exception as e:
-            logger.error(f"Failed to initialize MCP Service: {str(e)}")
+            self.logger.error(f"Failed to initialize MCP Service: {str(e)}")
             return False
     
     async def get_context_for_prompt(self, prompt: str, context_type: str = 'full') -> Dict[str, Any]:
@@ -582,13 +525,13 @@ class MCPService:
             
             # Add metadata
             context['metadata'] = {
-                'timestamp': datetime.utcnow().isoformat(),
+                'timestamp': datetime.now().isoformat(),
                 'context_type': context_type,
                 'authenticated': self.server.authenticated
             }
             
         except Exception as e:
-            logger.error(f"Failed to get context for prompt: {str(e)}")
+            self.logger.error(f"Failed to get context for prompt: {str(e)}")
             context['error'] = str(e)
         
         return context
@@ -615,7 +558,7 @@ class MCPService:
             return await tool_handler(**parameters)
             
         except Exception as e:
-            logger.error(f"Tool execution failed: {tool_name} - {str(e)}")
+            self.logger.error(f"Tool execution failed: {tool_name} - {str(e)}")
             return MCPToolResponse(
                 success=False,
                 error=str(e),
@@ -633,43 +576,91 @@ class MCPService:
         """
         formatted_parts = []
         
+        # Add header explaining this is user-specific context
+        formatted_parts.append("\n## Current User Context")
+        formatted_parts.append("The following information is available about the current user to help personalize your responses:")
+        
         # Format user profile
         if 'user' in context:
             user_data = context['user']
             if 'profile' in user_data:
                 profile = user_data['profile']
-                formatted_parts.append(f"User Profile: {profile.get('name', 'User')}")
+                formatted_parts.append(f"\n### User Information")
+                formatted_parts.append(f"- Name: {profile.get('name', 'User')}")
                 if 'preferences' in profile:
-                    formatted_parts.append(f"Preferences: {profile['preferences']}")
+                    formatted_parts.append(f"- General Preferences: {profile['preferences']}")
             
-            # Format preferred sounds
-            if 'preferred_sounds' in user_data:
-                sounds = user_data['preferred_sounds']
-                if sounds:
-                    sound_names = [s.get('name', 'Unknown') for s in sounds[:3]]
-                    formatted_parts.append(f"Favorite Sounds: {', '.join(sound_names)}")
+            # Format survey responses
+            if 'survey_responses' in user_data:
+                survey = user_data['survey_responses']
+                if survey:
+                    formatted_parts.append(f"\n### Sleep Profile")
+                    if 'sleep_quality' in survey:
+                        formatted_parts.append(f"- Sleep Quality: {survey['sleep_quality']}")
+                    if 'sleep_issues' in survey:
+                        formatted_parts.append(f"- Sleep Challenges: {', '.join(survey['sleep_issues'])}")
+                    if 'preferred_sounds' in survey:
+                        formatted_parts.append(f"- Sound Preferences: {', '.join(survey['preferred_sounds'])}")
         
         # Format preferences
         if 'preferences' in context:
             prefs = context['preferences']
+            formatted_parts.append(f"\n### User Preferences")
+            
+            if 'favorite_sounds' in prefs and prefs['favorite_sounds']:
+                sound_names = [s.get('name', 'Unknown') for s in prefs['favorite_sounds'][:3]]
+                formatted_parts.append(f"- Favorite Sounds: {', '.join(sound_names)}")
+            
+            if 'sound_categories' in prefs and prefs['sound_categories']:
+                formatted_parts.append(f"- Preferred Categories: {', '.join(prefs['sound_categories'][:3])}")
+            
             if 'sleep_patterns' in prefs:
                 patterns = prefs['sleep_patterns']
                 if patterns:
-                    formatted_parts.append(f"Sleep Schedule: {patterns.get('sleep_time', 'N/A')} - {patterns.get('wake_time', 'N/A')}")
+                    formatted_parts.append(f"- Typical Sleep Time: {patterns.get('sleep_time', 'Not specified')}")
+                    formatted_parts.append(f"- Typical Wake Time: {patterns.get('wake_time', 'Not specified')}")
+        
+        # Format recent conversations
+        if 'recent_chats' in context:
+            chats = context['recent_chats']
+            if chats and 'messages' in chats and chats['messages']:
+                formatted_parts.append(f"\n### Recent Topics Discussed")
+                # Extract topics from recent messages (simplified)
+                recent_topics = []
+                for msg in chats['messages'][:3]:
+                    if isinstance(msg, dict) and 'content' in msg:
+                        # Extract key topics (simplified extraction)
+                        content = msg['content'][:100]  # First 100 chars
+                        recent_topics.append(f"- {content}...")
+                if recent_topics:
+                    formatted_parts.extend(recent_topics)
         
         # Format recommendations
         if 'recommendations' in context:
             recs = context['recommendations']
+            formatted_parts.append(f"\n### Personalized Recommendations")
+            
+            if 'recommended_sounds' in recs and recs['recommended_sounds']:
+                formatted_parts.append("- New sounds to explore:")
+                for rec in recs['recommended_sounds'][:2]:
+                    if 'category' in rec:
+                        formatted_parts.append(f"  • {rec['category']} sounds")
+            
             if 'sleep_tips' in recs and recs['sleep_tips']:
-                formatted_parts.append(f"Relevant Tips: {recs['sleep_tips'][0]}")
+                formatted_parts.append("- Helpful tips:")
+                for tip in recs['sleep_tips'][:2]:
+                    formatted_parts.append(f"  • {tip}")
+        
+        # Add instructions on how to use this context
+        formatted_parts.append(f"\n### How to Use This Context")
+        formatted_parts.append("- Naturally incorporate these preferences into your conversation")
+        formatted_parts.append("- Reference favorite sounds or categories when relevant")
+        formatted_parts.append("- Be aware of sleep patterns without explicitly mentioning them")
+        formatted_parts.append("- Use this information to make personalized, empathetic responses")
         
         # Join all parts
-        if formatted_parts:
-            return "\n".join([
-                "=== User Context ===",
-                *formatted_parts,
-                "==================="
-            ])
+        if len(formatted_parts) > 2:  # More than just headers
+            return "\n".join(formatted_parts)
         else:
             return ""
 

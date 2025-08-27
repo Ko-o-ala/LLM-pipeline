@@ -13,11 +13,6 @@ def index():
     """Serve the main application page."""
     return render_template('index.html')
 
-@main_bp.route('/embedded')
-def embedded():
-    """Serve the embedded client page for IoT/embedded devices."""
-    return render_template('embedded.html')
-
 @main_bp.route('/health')
 def health_check():
     """Health check endpoint."""
