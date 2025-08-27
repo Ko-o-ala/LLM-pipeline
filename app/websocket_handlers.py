@@ -35,12 +35,10 @@ WebSocket Events:
 """
 
 import logging
-import base64
-import json
 import time
 from datetime import datetime, timedelta
 from collections import defaultdict
-from typing import Dict, List, Optional, Any, Callable, Set
+from typing import Dict, List, Optional, Any, Set
 from flask import request
 from flask_socketio import emit, join_room, leave_room
 from . import socketio

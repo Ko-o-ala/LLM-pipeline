@@ -135,129 +135,6 @@ class LLMService:
             self.bedrock_runtime = None
             self.bedrock_client = None
 
-    def generate_response_sync(
-        self,
-        prompt: str,
-        conversation_history: Optional[List[Dict[str, str]]] = None,
-        max_tokens: Optional[int] = None,
-        temperature: Optional[float] = None,
-        system_prompt: Optional[str] = None,
-        session_data: Optional[Dict] = None
-    ) -> Optional[str]:
-        """Generate a response synchronously using Claude.
-
-        This method is designed for compatibility with eventlet's threading model.
-        It makes a blocking call to AWS Bedrock and returns the complete response.
-
-        The method formats the conversation history and prompt according to Claude's
-        message format, sends the request, and extracts the text response.
-
-        Args:
-            prompt: The user's input text to respond to
-            conversation_history: List of previous conversation turns, each containing
-                                'user' and 'assistant' keys
-            max_tokens: Maximum tokens in response (default: from config)
-            temperature: Creativity of response, 0.0-1.0 (default: from config)
-            system_prompt: System instructions for the model (default: voice assistant prompt)
-
-        Returns:
-            Optional[str]: Generated response text, or None if generation fails
-
-        Note:
-            This method reinitializes the Bedrock client if needed, ensuring
-            resilience to temporary connection issues.
-        """
-        if not self.bedrock_runtime:
-            self._init_bedrock()
-            if not self.bedrock_runtime:
-                logger.error("Bedrock runtime not initialized")
-                return None
-
-        try:
-            # Get configuration with Flask config priority over environment variables
-            model_id: str = (current_app.config.get('BEDROCK_MODEL_ID') if current_app else None) or \
-                          os.getenv('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
-            max_tokens = max_tokens or \
-                        (current_app.config.get('BEDROCK_MAX_TOKENS') if current_app else None) or \
-                        int(os.getenv('BEDROCK_MAX_TOKENS', '1024'))
-            temperature = temperature or \
-                         (current_app.config.get('BEDROCK_TEMPERATURE') if current_app else None) or \
-                         float(os.getenv('BEDROCK_TEMPERATURE', '0.7'))
-
-            # Prepare messages
-            messages = self._prepare_messages(prompt, conversation_history)
-
-            # Enhance prompt with MCP context if enabled
-            mcp_context = ""
-            if self.use_mcp and session_data:
-                try:
-                    # Check if there's already an event loop running
-                    try:
-                        loop = asyncio.get_running_loop()
-                        # If we're here, there's already a loop - we're in async context
-                        # This shouldn't happen in sync function, so skip MCP
-                        logger.debug("Event loop already running in sync context, skipping MCP")
-                        mcp_context = ""
-                    except RuntimeError:
-                        # No event loop running, create a new one
-                        loop = asyncio.new_event_loop()
-                        asyncio.set_event_loop(loop)
-                        try:
-                            _, mcp_context = loop.run_until_complete(
-                                self._enhance_with_mcp_context(prompt, session_data)
-                            )
-                        finally:
-                            loop.close()
-                except Exception as e:
-                    logger.warning(f"MCP context enhancement failed: {str(e)}")
-
-            # Prepare system prompt
-            if not system_prompt:
-                system_prompt = self._get_default_system_prompt()
-
-            # Add MCP context to system prompt
-            if mcp_context:
-                system_prompt = f"{system_prompt}\n\n{mcp_context}"
-
-            # Prepare request body for Claude
-            request_body = {
-                "anthropic_version": "bedrock-2023-05-31",
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "system": system_prompt,
-                "messages": messages
-            }
-
-            # Make synchronous request
-            response = self.bedrock_runtime.invoke_model(
-                modelId=model_id,
-                contentType="application/json",
-                accept="application/json",
-                body=json.dumps(request_body)
-            )
-
-            # Parse response
-            response_body = json.loads(response['body'].read())
-
-            # Extract text from Claude response
-            if 'content' in response_body and response_body['content']:
-                response_text = response_body['content'][0]['text']
-                logger.info(f"Generated response: {response_text[:50]}...")
-                return response_text
-            else:
-                logger.error(f"No content in response, response body: {response_body}")
-                return None
-
-        except ClientError as e:
-            error_code = e.response['Error']['Code']
-            error_message = e.response['Error']['Message']
-            logger.error(f"Bedrock API error ({error_code}): {error_message}")
-            return None
-
-        except Exception as e:
-            logger.error(f"Failed to generate response: {str(e)}")
-            return None
-
     async def generate_response(
         self,
         prompt: str,
@@ -311,17 +188,17 @@ class LLMService:
             messages = self._prepare_messages(prompt, conversation_history)
 
             # Enhance prompt with MCP context if enabled (async version can just await)
-            mcp_context = ""
-            if self.use_mcp and session_data:
-                _, mcp_context = await self._enhance_with_mcp_context(prompt, session_data)
+            # mcp_context = ""
+            # if self.use_mcp and session_data:
+            #     _, mcp_context = await self._enhance_with_mcp_context(prompt, session_data)
 
             # Prepare system prompt
             if not system_prompt:
                 system_prompt = self._get_default_system_prompt()
 
             # Add MCP context to system prompt
-            if mcp_context:
-                system_prompt = f"{system_prompt}\n\n{mcp_context}"
+            # if mcp_context:
+            #     system_prompt = f"{system_prompt}\n\n{mcp_context}"
 
             # Prepare request body for Claude
             request_body = {
@@ -420,17 +297,17 @@ class LLMService:
             messages = self._prepare_messages(prompt, conversation_history)
             
             # Enhance prompt with MCP context if enabled
-            mcp_context = ""
-            if self.use_mcp and session_data:
-                _, mcp_context = await self._enhance_with_mcp_context(prompt, session_data)
+            # mcp_context = ""
+            # if self.use_mcp and session_data:
+            #     _, mcp_context = await self._enhance_with_mcp_context(prompt, session_data)
             
             # Prepare system prompt
             if not system_prompt:
                 system_prompt = self._get_default_system_prompt()
             
             # Add MCP context to system prompt
-            if mcp_context:
-                system_prompt = f"{system_prompt}\n\n{mcp_context}"
+            # if mcp_context:
+            #    system_prompt = f"{system_prompt}\n\n{mcp_context}"
             
             # Prepare request body
             request_body = {

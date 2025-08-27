@@ -15,7 +15,7 @@ class AudioBufferManager {
         this.gainNode = gainNode;
         
         // Buffering settings - increased for better stability
-        this.minBufferSize = 20;  // Minimum chunks before starting playback
+        this.minBufferSize = 5;  // Minimum chunks before starting playback
         this.maxBufferSize = 30; // Maximum chunks to buffer
         this.reorderWindowSize = 15; // Window for reordering out-of-order packets
         
@@ -37,6 +37,10 @@ class AudioBufferManager {
         this.nextScheduleTime = 0;
         this.lastScheduledEndTime = 0;
         this.totalDuration = 0;
+
+        // Audio schedule
+        this.scheduledSources = new Set();
+        this.lastScheduledSource = null;
         
         // Statistics
         this.stats = {
@@ -63,6 +67,18 @@ class AudioBufferManager {
      */
     reset() {
         this.log('Resetting audio buffer manager');
+
+        // Stop and disconnect all scheduled sources
+        this.scheduledSources.forEach(source => {
+            try {
+                source.stop();
+                source.disconnect();
+            } catch (e) {
+                // Source might already be stopped
+            }
+        });
+        this.scheduledSources.clear();
+        this.lastScheduledSource = null;
         
         // Stop any playing sources
         this.stopAllSources();
@@ -339,8 +355,8 @@ class AudioBufferManager {
             this.scheduleNextBuffer();
         }
         
-        // Schedule next check if still playing
-        if (this.isPlaying && !this.streamEnded) {
+        // Continue scheduling if playing OR if stream ended but buffers remain
+        if (this.isPlaying && (!this.streamEnded || this.decodedBuffers.length > 0)) {
             setTimeout(() => this.scheduleBuffers(), 100);
         }
     }
@@ -383,6 +399,10 @@ class AudioBufferManager {
         
         // Schedule the buffer
         source.start(startTime);
+
+        // Track this source
+        this.scheduledSources.add(source);
+        this.lastScheduledSource = source;
         
         // Update timing
         this.nextScheduleTime = startTime + bufferData.buffer.duration;
@@ -394,8 +414,16 @@ class AudioBufferManager {
             this.stats.chunksPlayed++;
             source.disconnect();
             
-            // Check if stream is complete
-            if (this.streamEnded && this.decodedBuffers.length === 0 && this.chunkQueue.length === 0 && this.reorderBuffer.size === 0) {
+            // Remove from tracking
+            this.scheduledSources.delete(source);
+
+            // Only check for completion if this was the last source
+            if (this.streamEnded &&
+                source === this.lastScheduledSource &&
+                this.scheduledSources.size === 0 &&
+                this.decodedBuffers.length === 0 &&
+                this.chunkQueue.length === 0 &&
+                this.reorderBuffer.size === 0) {
                 this.onStreamComplete();
             }
         };
@@ -435,13 +463,6 @@ class AudioBufferManager {
         if (this.chunkQueue.length > 0) {
             this.processDecodeQueue();
         }
-        
-        // Wait a bit for any in-flight chunks before completing
-        setTimeout(() => {
-            if (this.decodedBuffers.length === 0 && this.chunkQueue.length === 0 && this.reorderBuffer.size === 0) {
-                this.onStreamComplete();
-            }
-        }, 200);
     }
     
     /**
