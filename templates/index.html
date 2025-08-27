@@ -11,6 +11,7 @@
 
     <!-- Scripts -->
     <script src="{{ url_for('static', filename='js/socket.io.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/audio_buffer_manager.js') }}"></script>
     <script src="{{ url_for('static', filename='js/voice_client_streaming.js') }}"></script>
 </head>
 <body>
@@ -20,6 +21,11 @@
             <div class="logo">
                 <i class="fas fa-microphone-alt"></i>
                 <h1>Voice Assistant</h1>
+            </div>
+            <div class="jwt-input-container">
+                <label for="jwtToken">JWT Token:</label>
+                <input type="text" id="jwtToken" placeholder="Enter your JWT token to connect..." />
+                <button id="connectButton" class="connect-button">Connect</button>
             </div>
             <div class="connection-status" id="connectionStatus">
                 <span class="status-indicator disconnected" id="statusIndicator"></span>

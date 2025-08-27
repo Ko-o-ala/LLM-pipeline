@@ -26,13 +26,13 @@ class VoiceClient {
         
         // Web Audio API for MP3 streaming
         this.playbackContext = null;
+        this.audioBufferManager = null;  // New buffer manager
         this.nextStartTime = 0;
         this.isStreamingActive = false;
         this.mp3Queue = [];
         this.totalSamplesQueued = 0;
         
         // Audio format for playback
-        this.sampleRate = 24000; // 24 kHz
         this.channels = 1; // Mono
         
         // Debug tracking
@@ -75,7 +75,6 @@ class VoiceClient {
         this.setupEventListeners();
         this.setupAudioVisualization();
         await this.requestMicrophonePermission();
-        this.connectWebSocket();
         this.setupAudioPlaybackContext();
     }
 
@@ -89,6 +88,14 @@ class VoiceClient {
         this.gainNode = this.playbackContext.createGain();
         this.gainNode.gain.value = this.volume;
         this.gainNode.connect(this.playbackContext.destination);
+        
+        // Initialize the audio buffer manager
+        if (typeof AudioBufferManager !== 'undefined') {
+            this.audioBufferManager = new AudioBufferManager(this.playbackContext, this.gainNode);
+            this.log('Audio buffer manager initialized');
+        } else {
+            this.log('WARNING: AudioBufferManager not loaded, using fallback');
+        }
         
         this.log('Web Audio playback context initialized');
     }
@@ -138,6 +145,11 @@ class VoiceClient {
         // Clear conversation
         document.getElementById('clearButton').addEventListener('click', () => {
             this.clearConversation();
+        });
+
+        // Connect button
+        document.getElementById('connectButton').addEventListener('click', () => {
+            this.connectWebSocket();
         });
 
         // Settings panel
@@ -271,6 +283,12 @@ class VoiceClient {
     }
 
     connectWebSocket() {
+        const jwtToken = this.getJwtToken();
+        if (!jwtToken) {
+            this.showError('Please enter a JWT token to connect');
+            return;
+        }
+
         const socketOptions = {
             reconnection: true,
             reconnectionAttempts: this.maxReconnectAttempts,
@@ -278,14 +296,13 @@ class VoiceClient {
             reconnectionDelayMax: this.maxReconnectDelay,
             timeout: 10000,
             transports: ['websocket'],
-            upgrade: false
+            upgrade: false,
+            query: {
+                jwt: jwtToken,
+                ...(this.persistentSessionId && { sessionId: this.persistentSessionId })
+            }
         };
-        
-        if (this.persistentSessionId) {
-            socketOptions.query = { sessionId: this.persistentSessionId };
-            this.log(`Attempting to reconnect with session: ${this.persistentSessionId}`);
-        }
-        
+
         this.socket = io(socketOptions);
         
         this.socket.on('connect', () => {
@@ -299,7 +316,7 @@ class VoiceClient {
             
             if (this.persistentSessionId && this.persistentSessionId !== this.sessionId) {
                 this.socket.emit('restore_session', { 
-                    previousSessionId: this.persistentSessionId 
+                    previousSessionId: this.persistentSessionId
                 });
             }
             
@@ -425,31 +442,77 @@ class VoiceClient {
             this.clearConversationLocal();
             this.showMessage('Conversation cleared', 'success');
         });
+        
+        // Server-initiated disconnect handler
+        this.socket.on('server_disconnect', (data) => {
+            console.log('Received server_disconnect event');
+            console.log(data);
+            this.handleServerDisconnect(data);
+        });
     }
 
     // MP3 AUDIO STREAMING HANDLER
     handleMP3AudioChunk(data) {
-        // Handle stream start
-        if (data.chunk_type === 'stream_start') {
-            this.log(`MP3 stream starting - initializing audio playback`);
-            this.initMP3Streaming();
-            return;
-        }
-        
-        // Handle stream completion
-        if (data.chunk_type === 'stream_complete') {
-            this.log(`MP3 stream complete`);
-            this.finalizeMP3Streaming();
-            return;
-        }
+        // Use buffer manager if available
+        if (this.audioBufferManager) {
+            // Handle stream start
+            if (data.chunk_type === 'stream_start') {
+                this.log(`MP3 stream starting - initializing buffered playback`);
+                this.audioBufferManager.reset();
+                this.isStreamingActive = true;
+                this.updateStatus('Buffering...');
+                return;
+            }
+            
+            // Handle stream completion
+            if (data.chunk_type === 'stream_complete') {
+                this.log(`MP3 stream complete`);
+                this.audioBufferManager.endStream();
+                this.isStreamingActive = false;
+                setTimeout(() => {
+                    this.updateStatus('Ready to listen');
+                }, 1000);
+                return;
+            }
 
-        // Handle MP3 audio chunks
-        if (data.chunk_type === 'mp3_bytes') {
-            let mp3Bytes = data.audio;
+            // Handle MP3 audio chunks
+            if (data.chunk_type === 'mp3_bytes') {
+                let mp3Bytes = data.audio;
+                
+                // Add chunk to buffer manager
+                this.audioBufferManager.addChunk(mp3Bytes, data.chunk_index);
+                
+                // Update status based on buffer health
+                const health = this.audioBufferManager.getBufferHealth();
+                if (health.isHealthy && this.isStreamingActive) {
+                    this.updateStatus('Speaking...');
+                }
+                return;
+            }
+        } else {
+            // Fallback to original implementation
+            // Handle stream start
+            if (data.chunk_type === 'stream_start') {
+                this.log(`MP3 stream starting - initializing audio playback`);
+                this.initMP3Streaming();
+                return;
+            }
+            
+            // Handle stream completion
+            if (data.chunk_type === 'stream_complete') {
+                this.log(`MP3 stream complete`);
+                this.finalizeMP3Streaming();
+                return;
+            }
 
-            // Stream MP3 data immediately
-            this.streamMP3Chunk(mp3Bytes);
-            return;
+            // Handle MP3 audio chunks
+            if (data.chunk_type === 'mp3_bytes') {
+                let mp3Bytes = data.audio;
+
+                // Stream MP3 data immediately
+                this.streamMP3Chunk(mp3Bytes);
+                return;
+            }
         }
 
         // Handle unexpected chunk types
@@ -528,8 +591,7 @@ class VoiceClient {
         this.isStreamingActive = false;
         
         // Calculate total duration
-        const totalDuration = this.totalSamplesQueued / this.sampleRate;
-        this.log(`MP3 streaming complete - ${this.receivedChunkCount} chunks, ${totalDuration.toFixed(2)}s audio`);
+        this.log(`MP3 streaming complete - ${this.receivedChunkCount} chunks, total samples queued: ${this.totalSamplesQueued}`);
         
         // Update status after audio finishes playing
         const remainingTime = Math.max(0, this.nextStartTime - this.playbackContext.currentTime);
@@ -542,6 +604,11 @@ class VoiceClient {
         this.log('Stopping audio streaming');
         this.isStreamingActive = false;
         
+        // Stop buffer manager if available
+        if (this.audioBufferManager) {
+            this.audioBufferManager.reset();
+        }
+        
         // Stop all scheduled audio
         if (this.playbackContext) {
             this.playbackContext.suspend();
@@ -550,6 +617,84 @@ class VoiceClient {
         // Reset state
         this.mp3Queue = [];
         this.totalSamplesQueued = 0;
+    }
+    
+    handleServerDisconnect(data) {
+        this.log(`Server initiating disconnect - Reason: ${data.reason}, Message: ${data.message}`);
+        
+        // Update UI immediately
+        this.updateConnectionStatus(false);
+        this.updateStatus('Server disconnecting...');
+        
+        // Stop any ongoing recording or audio playback
+        if (this.isRecording) {
+            this.stopRecording();
+        }
+        this.stopAudioStreaming();
+        
+        // Clear pending requests
+        this.clearPendingRequests();
+        
+        // Show user-friendly message based on reason
+        let userMessage = data.message;
+        let messageType = 'info';
+        
+        switch (data.reason) {
+            case 'server_shutdown':
+                userMessage = 'Server is shutting down. Please reconnect in a few moments.';
+                messageType = 'warning';
+                break;
+            case 'maintenance':
+                userMessage = 'Server maintenance in progress. Connection will be restored shortly.';
+                messageType = 'info';
+                break;
+            case 'timeout':
+                userMessage = 'Session timed out. Please reconnect to continue.';
+                messageType = 'warning';
+                break;
+            case 'rate_limit_exceeded':
+                userMessage = 'Too many requests. Please wait before reconnecting.';
+                messageType = 'warning';
+                break;
+            case 'authentication_expired':
+                userMessage = 'Authentication expired. Please refresh the page to reconnect.';
+                messageType = 'error';
+                break;
+            default:
+                // Use server-provided message
+                break;
+        }
+        
+        // Display session statistics if available
+        if (data.session_stats) {
+            const stats = data.session_stats;
+            const duration = Math.round(stats.session_duration);
+            this.log(`Session stats - Duration: ${duration}s, Packets: ${stats.packet_count}, Bytes: ${stats.total_bytes}`);
+            
+            // Add stats to the message for user
+            if (duration > 0) {
+                userMessage += ` (Session duration: ${Math.floor(duration/60)}m ${duration%60}s)`;
+            }
+        }
+        
+        // Show the message to user
+        this.showMessage(userMessage, messageType);
+        
+        // For authentication errors, suggest page refresh
+        if (data.reason === 'authentication_expired') {
+            setTimeout(() => {
+                if (confirm('Authentication expired. Would you like to refresh the page?')) {
+                    window.location.reload();
+                }
+            }, 2000);
+        }
+        
+        // Disable reconnection for certain reasons
+        if (['authentication_expired', 'rate_limit_exceeded'].includes(data.reason)) {
+            this.socket.disconnect();
+            // Prevent automatic reconnection
+            this.socket.io.reconnection(false);
+        }
     }
 
     startRecording() {
@@ -951,16 +1096,24 @@ class VoiceClient {
     }
     
     log(message) {
-        if (this.debugMode) {
+        // if (this.debugMode) {
             const timestamp = new Date().toISOString();
             console.log(`[${timestamp}] [${this.sessionId ? this.sessionId.substr(0, 8) : 'NO_SESSION'}] ${message}`);
-        }
+        // }
     }
     
     isTypingInInput(element) {
         const inputTypes = ['input', 'textarea', 'select'];
         return inputTypes.includes(element.tagName.toLowerCase()) || 
                element.contentEditable === 'true';
+    }
+    
+    getJwtToken() {
+        const jwtInput = document.getElementById('jwtToken');
+        if (jwtInput) {
+            return jwtInput.value.trim();
+        }
+        return null;
     }
     
     saveSessionId(sessionId) {

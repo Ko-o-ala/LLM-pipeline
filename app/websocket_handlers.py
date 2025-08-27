@@ -31,6 +31,7 @@ WebSocket Events:
         - audio_response: TTS audio chunks
         - error: Error notifications
         - session_restored: Session restoration status
+        - server_disconnect: Server-initiated disconnect notification
 """
 
 import logging
@@ -165,12 +166,12 @@ def handle_connect() -> None:
     session_id: str = request.sid
     client_ip: str = request.environ.get('REMOTE_ADDR', 'unknown')
     user_agent: str = request.environ.get('HTTP_USER_AGENT', 'unknown')
-    jwt_token: str = request.args.get('jwt', 'unknown')
+    jwt_token: str = request.args.get('jwt', "")
     
     # Check if client provided a previous session ID for restoration
     previous_session_id: Optional[str] = request.args.get('sessionId')
     
-    logger.info(f"Client connecting - ID: {session_id}, IP: {client_ip}, Previous: {previous_session_id}")
+    logger.info(f"Client connecting - ID: {session_id}, IP: {client_ip}, Previous: {previous_session_id}, JWT: \"{jwt_token}\"")
     logger.debug(f"User-Agent: {user_agent}")
     
     # Validate JWT token format first
@@ -221,7 +222,7 @@ def handle_connect() -> None:
     
     # Send connection acknowledgment with client configuration
     config: Dict[str, Any] = {
-        'sample_rate': 24000,  # Audio sample rate in Hz (must match OpenAI requirements)
+        'sample_rate': 16000,  # Audio sample rate in Hz (must match OpenAI requirements)
         'chunk_size': 8192,  # Recommended chunk size for streaming
         'audio_format': 'mp3',  # Expected audio format from client
         'debug_mode': True,  # Enable client-side debugging
@@ -269,6 +270,87 @@ def handle_disconnect() -> None:
     # Clean up session
     session_manager.remove_session(session_id)
     leave_room(session_id)
+
+
+def server_initiated_disconnect(session_id: str, reason: str = "server_shutdown",
+                                message: Optional[str] = None) -> None:
+    """Initiate a server-side disconnect with notification to client."""
+    try:
+        # First, verify the client is actually connected
+        is_connected = False
+        for namespace in socketio.server.manager.get_namespaces():
+            if session_id in socketio.server.manager.rooms.get(namespace, {}).get(session_id, []):
+                is_connected = True
+                break
+
+        if not is_connected:
+            logger.warning(f"[{session_id}] Client not connected, skipping disconnect signal")
+            # Still clean up the session
+            session_manager.remove_session(session_id)
+            return
+
+        # Get session stats before removal
+        session = session_manager.get_session(session_id)
+        created_at_str = session.get('created_at')
+        if created_at_str:
+            created_at_dt = datetime.fromisoformat(created_at_str.replace('Z', '+00:00'))
+            created_at_timestamp = created_at_dt.timestamp()
+            session_duration = time.time() - created_at_timestamp
+        else:
+            session_duration = 0
+
+        session_stats = {}
+        if session:
+            session_stats = {
+                'packet_count': session.get('packet_count', 0),
+                'total_bytes': session.get('total_bytes', 0),
+                'session_duration': session_duration
+            }
+
+        # Prepare disconnect data
+        disconnect_data = {
+            'reason': reason,
+            'message': message or f"Server is disconnecting: {reason}",
+            'timestamp': int(time.time() * 1000),
+            'session_stats': session_stats
+        }
+
+        logger.info(f"[{session_id}] Server initiating disconnect - reason: {reason}")
+
+        # Method 1: Send disconnect signal and wait for client acknowledgment
+        # Use a callback to ensure message was received
+        socketio.emit('server_disconnect', disconnect_data,
+                      room=session_id,
+                      namespace='/',
+                      callback=lambda: logger.debug(f"[{session_id}] Disconnect signal acknowledged"))
+
+        # Give more time for the message to be sent and processed
+        # You might want to make this configurable
+        socketio.sleep(2)  # Use socketio.sleep instead of time.sleep for better async handling
+
+        # Alternative: Use start_background_task for delayed disconnect
+        def delayed_disconnect():
+            time.sleep(3)  # Give client 3 seconds to receive and process
+            try:
+                socketio.server.disconnect(session_id, namespace='/')
+                session_manager.remove_session(session_id)
+                logger.info(f"[{session_id}] Forcefully disconnected after delay")
+            except Exception as e:
+                logger.error(f"[{session_id}] Error in delayed disconnect: {str(e)}")
+
+        # Start the delayed disconnect in background
+        socketio.start_background_task(delayed_disconnect)
+
+        logger.info(f"[{session_id}] Disconnect signal sent, cleanup scheduled")
+
+    except Exception as e:
+        logger.error(f"[{session_id}] Error during server-initiated disconnect: {str(e)}")
+        # Fallback: force disconnect and cleanup
+        try:
+            socketio.server.disconnect(session_id, namespace='/')
+            session_manager.remove_session(session_id)
+        except Exception as cleanup_error:
+            logger.error(f"[{session_id}] Failed to cleanup session: {str(cleanup_error)}")
 
 @socketio.on('audio_stream')
 def handle_audio_stream(data: Dict[str, Any]) -> None:
@@ -850,8 +932,12 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             'total_size': audio_size
         }
 
-        # Emit the chunk
+        # Emit the chunk immediately without artificial delay
         socketio.emit('audio_response', emit_data, room=session_id, namespace='/')
+        
+        # Force immediate transmission by yielding to eventlet
+        import eventlet
+        eventlet.sleep(0)  # Yield control but don't add delay
 
     except Exception as e:
         logger.error(f"[{session_id}] Error emitting audio: {str(e)}", exc_info=True)
