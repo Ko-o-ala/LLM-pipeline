@@ -4,8 +4,9 @@
  * This class solves the audio flickering/dropping issue by:
  * 1. Buffering chunks before starting playback
  * 2. Maintaining proper scheduling without gaps
- * 3. Handling out-of-order chunks
+ * 3. Handling out-of-order chunks with reordering
  * 4. Detecting and recovering from underruns
+ * 5. Sorting packets by sequence number
  */
 
 class AudioBufferManager {
@@ -13,26 +14,29 @@ class AudioBufferManager {
         this.context = audioContext;
         this.gainNode = gainNode;
         
-        // Buffering settings
-        this.minBufferSize = 3;  // Minimum chunks before starting playback
-        this.maxBufferSize = 10; // Maximum chunks to buffer
+        // Buffering settings - increased for better stability
+        this.minBufferSize = 5;  // Minimum chunks before starting playback
+        this.maxBufferSize = 30; // Maximum chunks to buffer
+        this.reorderWindowSize = 15; // Window for reordering out-of-order packets
         
         // State management
         this.isPlaying = false;
         this.isBuffering = true;
         this.streamEnded = false;
         
-        // Chunk management
-        this.chunkQueue = [];
-        this.decodedBuffers = [];
+        // Chunk management with sorting
+        this.chunkQueue = [];  // Raw chunks awaiting decode (sorted)
+        this.decodedBuffers = [];  // Decoded and sorted buffers ready to play
         this.currentChunkIndex = 0;
         this.expectedChunkIndex = 0;
+        this.receivedIndices = new Set();  // Track received chunk indices
+        this.reorderBuffer = new Map();  // Buffer for out-of-order chunks
         
         // Timing management
         this.startTime = 0;
         this.nextScheduleTime = 0;
-        this.totalDuration = 0;
         this.lastScheduledEndTime = 0;
+        this.totalDuration = 0;
         
         // Statistics
         this.stats = {
@@ -41,7 +45,10 @@ class AudioBufferManager {
             chunksPlayed: 0,
             underruns: 0,
             gaps: 0,
-            totalLatency: 0
+            totalLatency: 0,
+            outOfOrder: 0,
+            duplicates: 0,
+            missingChunks: 0
         };
         
         // Gap detection threshold (in seconds)
@@ -74,8 +81,8 @@ class AudioBufferManager {
         // Reset timing
         this.startTime = 0;
         this.nextScheduleTime = 0;
-        this.totalDuration = 0;
         this.lastScheduledEndTime = 0;
+        this.totalDuration = 0;
         
         // Reset stats
         this.stats = {
@@ -84,12 +91,19 @@ class AudioBufferManager {
             chunksPlayed: 0,
             underruns: 0,
             gaps: 0,
-            totalLatency: 0
+            totalLatency: 0,
+            outOfOrder: 0,
+            duplicates: 0,
+            missingChunks: 0
         };
+        
+        // Clear tracking
+        this.receivedIndices.clear();
+        this.reorderBuffer.clear();
     }
     
     /**
-     * Add a new MP3 chunk to the buffer
+     * Add a new MP3 chunk to the buffer with reordering support
      */
     async addChunk(mp3Data, chunkIndex = null) {
         if (this.streamEnded) {
@@ -100,21 +114,55 @@ class AudioBufferManager {
         this.stats.chunksReceived++;
         const receiveTime = performance.now();
         
+        // Use provided index or fall back to sequence
+        const index = chunkIndex !== null ? chunkIndex : this.stats.chunksReceived - 1;
+        
+        // Check for duplicates
+        if (this.receivedIndices.has(index)) {
+            this.log(`WARNING: Duplicate chunk #${index} received, ignoring`);
+            this.stats.duplicates++;
+            return;
+        }
+        
+        this.receivedIndices.add(index);
+        
         // Store chunk with metadata
         const chunkData = {
             data: mp3Data,
-            index: chunkIndex || this.stats.chunksReceived - 1,
+            index: index,
             receiveTime: receiveTime,
-            size: mp3Data.byteLength
+            size: mp3Data.byteLength,
+            timestamp: receiveTime  // For sorting
         };
         
-        this.log(`Received chunk #${chunkData.index}, size: ${chunkData.size} bytes`);
+        this.log(`Received chunk #${index}, size: ${chunkData.size} bytes, expected: ${this.expectedChunkIndex}`);
         
-        // Add to decode queue
-        this.chunkQueue.push(chunkData);
+        // Check if chunk is out of order
+        if (index !== this.expectedChunkIndex) {
+            this.stats.outOfOrder++;
+            
+            // If it's a future chunk, store in reorder buffer
+            if (index > this.expectedChunkIndex) {
+                this.log(`Out-of-order chunk: expected #${this.expectedChunkIndex}, got #${index} - buffering`);
+                this.reorderBuffer.set(index, chunkData);
+                
+                // Check if buffer is getting too large
+                if (this.reorderBuffer.size > this.reorderWindowSize) {
+                    this.log(`WARNING: Reorder buffer too large (${this.reorderBuffer.size}), processing oldest chunks`);
+                    this.forceProcessReorderBuffer();
+                }
+                return;
+            }
+            // If it's an old chunk, it might be a late arrival - log and discard
+            else {
+                this.log(`Late arrival chunk #${index}, expected #${this.expectedChunkIndex} - discarding`);
+                return;
+            }
+        }
         
-        // Start decoding in background
-        this.processDecodeQueue();
+        // Process this chunk and any sequential chunks from reorder buffer
+        this.processChunkInOrder(chunkData);
+        this.processReorderBuffer();
         
         // Check if we should start playback
         if (this.isBuffering && this.decodedBuffers.length >= this.minBufferSize) {
@@ -123,9 +171,71 @@ class AudioBufferManager {
     }
     
     /**
-     * Process chunks in the decode queue
+     * Process chunk in expected order
+     */
+    processChunkInOrder(chunkData) {
+        // Add to decode queue
+        this.chunkQueue.push(chunkData);
+        
+        // Update expected index
+        if (chunkData.index === this.expectedChunkIndex) {
+            this.expectedChunkIndex++;
+        }
+        
+        // Start decoding
+        this.processDecodeQueue();
+    }
+    
+    /**
+     * Process any sequential chunks from reorder buffer
+     */
+    processReorderBuffer() {
+        let processed = 0;
+        while (this.reorderBuffer.has(this.expectedChunkIndex)) {
+            const chunk = this.reorderBuffer.get(this.expectedChunkIndex);
+            this.reorderBuffer.delete(this.expectedChunkIndex);
+            
+            this.log(`Processing reordered chunk #${this.expectedChunkIndex} from buffer`);
+            this.processChunkInOrder(chunk);
+            processed++;
+        }
+        
+        if (processed > 0) {
+            this.log(`Processed ${processed} sequential chunks from reorder buffer`);
+        }
+    }
+    
+    /**
+     * Force process reorder buffer when it gets too large
+     */
+    forceProcessReorderBuffer() {
+        const sortedIndices = Array.from(this.reorderBuffer.keys()).sort((a, b) => a - b);
+        const toProcess = Math.min(5, this.reorderBuffer.size - this.reorderWindowSize);
+        
+        for (let i = 0; i < toProcess; i++) {
+            const idx = sortedIndices[i];
+            const chunk = this.reorderBuffer.get(idx);
+            this.reorderBuffer.delete(idx);
+            
+            // Check for missing chunks
+            if (idx > this.expectedChunkIndex) {
+                const missing = idx - this.expectedChunkIndex;
+                this.log(`WARNING: Skipping ${missing} missing chunks (${this.expectedChunkIndex} to ${idx - 1})`);
+                this.stats.missingChunks += missing;
+                this.expectedChunkIndex = idx;
+            }
+            
+            this.processChunkInOrder(chunk);
+        }
+    }
+    
+    /**
+     * Process chunks in the decode queue with sorting
      */
     async processDecodeQueue() {
+        // Sort queue by index before processing
+        this.chunkQueue.sort((a, b) => a.index - b.index);
+        
         while (this.chunkQueue.length > 0) {
             const chunk = this.chunkQueue.shift();
             
@@ -144,17 +254,34 @@ class AudioBufferManager {
                         decodeTime: performance.now() - chunk.receiveTime
                     };
                     
-                    this.decodedBuffers.push(bufferData);
+                    // Insert in sorted order
+                    this.insertSorted(bufferData);
                     this.log(`Decoded chunk #${chunk.index}, duration: ${audioBuffer.duration.toFixed(3)}s`);
                     
                     // Schedule if already playing
                     if (this.isPlaying && !this.isBuffering) {
-                        this.scheduleNextBuffer();
+                        this.scheduleBuffers();
                     }
                 }
             } catch (error) {
                 this.log(`ERROR: Failed to decode chunk #${chunk.index}: ${error.message}`);
             }
+        }
+    }
+    
+    /**
+     * Insert buffer in sorted order by index
+     */
+    insertSorted(bufferData) {
+        // Find insertion point
+        let insertIndex = this.decodedBuffers.findIndex(b => b.index > bufferData.index);
+        
+        if (insertIndex === -1) {
+            // Append to end
+            this.decodedBuffers.push(bufferData);
+        } else {
+            // Insert at correct position
+            this.decodedBuffers.splice(insertIndex, 0, bufferData);
         }
     }
     
@@ -268,7 +395,7 @@ class AudioBufferManager {
             source.disconnect();
             
             // Check if stream is complete
-            if (this.streamEnded && this.decodedBuffers.length === 0 && this.chunkQueue.length === 0) {
+            if (this.streamEnded && this.decodedBuffers.length === 0 && this.chunkQueue.length === 0 && this.reorderBuffer.size === 0) {
                 this.onStreamComplete();
             }
         };
@@ -283,15 +410,38 @@ class AudioBufferManager {
         this.log('Stream ended signal received');
         this.streamEnded = true;
         
-        // Process any remaining chunks
+        // Process any remaining reordered chunks
+        if (this.reorderBuffer.size > 0) {
+            this.log(`Processing ${this.reorderBuffer.size} remaining reordered chunks`);
+            // Force process all remaining chunks in order
+            const sortedIndices = Array.from(this.reorderBuffer.keys()).sort((a, b) => a - b);
+            for (const idx of sortedIndices) {
+                const chunk = this.reorderBuffer.get(idx);
+                this.reorderBuffer.delete(idx);
+                
+                // Track missing chunks
+                if (idx > this.expectedChunkIndex) {
+                    const missing = idx - this.expectedChunkIndex;
+                    this.log(`WARNING: ${missing} chunks missing at end (${this.expectedChunkIndex} to ${idx - 1})`);
+                    this.stats.missingChunks += missing;
+                    this.expectedChunkIndex = idx;
+                }
+                
+                this.processChunkInOrder(chunk);
+            }
+        }
+        
+        // Process any remaining chunks in decode queue
         if (this.chunkQueue.length > 0) {
             this.processDecodeQueue();
         }
         
-        // If no chunks are playing and buffers are empty, complete immediately
-        if (this.decodedBuffers.length === 0 && this.chunkQueue.length === 0) {
-            this.onStreamComplete();
-        }
+        // Wait a bit for any in-flight chunks before completing
+        setTimeout(() => {
+            if (this.decodedBuffers.length === 0 && this.chunkQueue.length === 0 && this.reorderBuffer.size === 0) {
+                this.onStreamComplete();
+            }
+        }, 200);
     }
     
     /**
@@ -303,10 +453,10 @@ class AudioBufferManager {
         
         // Calculate quality metrics
         const totalChunks = this.stats.chunksReceived;
-        const successRate = (this.stats.chunksPlayed / totalChunks * 100).toFixed(1);
-        const gapRate = (this.stats.gaps / totalChunks * 100).toFixed(1);
+        const successRate = totalChunks > 0 ? (this.stats.chunksPlayed / totalChunks * 100).toFixed(1) : 0;
+        const gapRate = totalChunks > 0 ? (this.stats.gaps / totalChunks * 100).toFixed(1) : 0;
         
-        this.log(`Playback quality - Success: ${successRate}%, Gaps: ${gapRate}%, Underruns: ${this.stats.underruns}`);
+        this.log(`Playback quality - Success: ${successRate}%, Gaps: ${gapRate}%, Underruns: ${this.stats.underruns}, Out-of-order: ${this.stats.outOfOrder}, Duplicates: ${this.stats.duplicates}, Missing: ${this.stats.missingChunks}`);
     }
     
     /**
@@ -326,6 +476,7 @@ class AudioBufferManager {
         const health = {
             decodedChunks: this.decodedBuffers.length,
             queuedChunks: this.chunkQueue.length,
+            reorderBufferSize: this.reorderBuffer.size,
             bufferedSeconds: bufferedDuration,
             isHealthy: this.decodedBuffers.length >= 2 || this.streamEnded
         };

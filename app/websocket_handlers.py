@@ -840,6 +840,8 @@ def flush_client_connection(session_id: str) -> None:
 
 # Track active TTS streams to avoid duplicate stream_start signals
 _active_tts_streams: Set[str] = set()
+# Track chunk indices per session for proper sequencing
+_chunk_indices: Dict[str, int] = {}
 
 def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
     """Handle text-to-speech audio chunk delivery.
@@ -856,7 +858,7 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
         audio_response: Binary audio chunk for client reconstruction
         processing_error: Error notification if sending fails
     """
-    global _active_tts_streams
+    global _active_tts_streams, _chunk_indices
     
     # Validate connection before emitting
     try:
@@ -874,34 +876,52 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
 
         # Check for stream completion signal (empty bytes)
         if len(audio_chunk) == 0:
-            logger.info(f"[{session_id}] TTS stream complete - sending completion signal")
+            logger.info(f"[{session_id}] TTS stream complete - delaying completion signal")
             
             # Remove from active streams
             _active_tts_streams.discard(session_id)
-
-            # Send completion signal to client
-            socketio.emit('audio_response', {
-                'audio': None,  # No audio data
-                'format': 'mp3',
-                'chunk_size': 0,
-                'timestamp': int(time.time() * 1000),
-                'is_chunk': True,
-                'chunk_type': 'stream_complete',  # Signal stream completion
-                'stream_complete': True
-            }, room=session_id, namespace='/')
-
-            # Update session state to complete
-            session = session_manager.get_session(session_id)
-            if session:
-                session['processing_state'] = 'complete'
-                session_manager.update_session(session_id, session)
-
+            
+            # Get final chunk count for verification
+            final_chunk_count = _chunk_indices.get(session_id, 0)
+            logger.info(f"[{session_id}] Total chunks sent: {final_chunk_count}")
+            
+            # Clean up chunk index tracking
+            if session_id in _chunk_indices:
+                del _chunk_indices[session_id]
+            
+            # Delay completion signal to ensure all chunks are processed
+            # This gives time for in-flight chunks to arrive at the client
+            import eventlet
+            
+            def send_completion():
+                logger.debug(f"[{session_id}] Sending delayed stream completion signal")
+                socketio.emit('audio_response', {
+                    'audio': None,  # No audio data
+                    'format': 'mp3',
+                    'chunk_size': 0,
+                    'timestamp': int(time.time() * 1000),
+                    'is_chunk': True,
+                    'chunk_type': 'stream_complete',  # Signal stream completion
+                    'stream_complete': True,
+                    'total_chunks': final_chunk_count  # Send total for verification
+                }, room=session_id, namespace='/')
+                
+                # Update session state to complete
+                session = session_manager.get_session(session_id)
+                if session:
+                    session['processing_state'] = 'complete'
+                    session_manager.update_session(session_id, session)
+            
+            # Delay by 500ms to ensure chunks are delivered
+            eventlet.spawn_after(0.5, send_completion)
             return
 
         # Check if this is a new stream
         is_new_stream = session_id not in _active_tts_streams
         if is_new_stream:
             _active_tts_streams.add(session_id)
+            # Initialize chunk counter for this session
+            _chunk_indices[session_id] = 0
             logger.info(f"[{session_id}] Starting new TTS stream")
             
             # Send stream start signal only for the first chunk
@@ -918,9 +938,14 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
 
         # Send the audio chunk directly (it's already the right size from TTS streaming)
         audio_size = len(audio_chunk)
-        logger.debug(f"[{session_id}] Sending TTS audio chunk - size: {audio_size} bytes")
+        
+        # Get and increment chunk index for proper sequencing
+        chunk_index = _chunk_indices.get(session_id, 0)
+        _chunk_indices[session_id] = chunk_index + 1
+        
+        logger.debug(f"[{session_id}] Sending TTS audio chunk #{chunk_index} - size: {audio_size} bytes")
 
-        # Send chunk with proper metadata
+        # Send chunk with proper metadata including sequence number
         emit_data = {
             'audio': audio_chunk,  # Raw MP3 bytes from TTS streaming
             'format': 'mp3',
@@ -928,7 +953,7 @@ def on_tts_audio(session_id: str, audio_chunk: bytes) -> None:
             'timestamp': int(time.time() * 1000),
             'is_chunk': True,
             'chunk_type': 'mp3_bytes',
-            'chunk_index': 0,  # We don't track chunk index in streaming mode
+            'chunk_index': chunk_index,  # Proper sequence tracking
             'total_size': audio_size
         }
 
