@@ -39,7 +39,6 @@ import boto3
 from botocore.exceptions import ClientError
 from flask import current_app
 from dotenv import load_dotenv
-from app.mcp_service import get_mcp_service
 
 # Load environment variables
 load_dotenv()
@@ -73,8 +72,6 @@ class LLMService:
         self.bedrock_client: Optional[boto3.session.Session.client] = None
         self.bedrock_runtime: Optional[boto3.session.Session.client] = None
         self._init_bedrock()
-        self.mcp_service = get_mcp_service()
-        self.use_mcp = os.getenv('USE_MCP', 'true').lower() == 'true'
     
     def _init_bedrock(self) -> None:
         """Initialize AWS Bedrock clients for model access.
@@ -295,20 +292,11 @@ class LLMService:
             
             # Prepare messages
             messages = self._prepare_messages(prompt, conversation_history)
-            
-            # Enhance prompt with MCP context if enabled
-            # mcp_context = ""
-            # if self.use_mcp and session_data:
-            #     _, mcp_context = await self._enhance_with_mcp_context(prompt, session_data)
-            
+
             # Prepare system prompt
             if not system_prompt:
                 system_prompt = self._get_default_system_prompt()
-            
-            # Add MCP context to system prompt
-            # if mcp_context:
-            #    system_prompt = f"{system_prompt}\n\n{mcp_context}"
-            
+
             # Prepare request body
             request_body = {
                 "anthropic_version": "bedrock-2023-05-31",
@@ -434,109 +422,3 @@ class LLMService:
 
 Remember that the user is speaking to you and will hear your response, so make it sound natural and conversational."""
 
-    async def _enhance_with_mcp_context(self, prompt: str, session_data: Optional[Dict]) -> tuple[str, str]:
-        """Enhance prompt with MCP context from KoOala API.
-        
-        This method implements the Model Context Protocol (MCP) by:
-        1. Initializing the MCP service with user credentials
-        2. Fetching relevant user context from the KoOala API
-        3. Formatting the context for inclusion in the LLM prompt
-        
-        MCP provides a standardized way to inject external context into AI models,
-        enabling more personalized and context-aware responses.
-        
-        Args:
-            prompt: The user's input prompt
-            session_data: Session data containing JWT token and user info
-            
-        Returns:
-            Tuple of (enhanced_prompt, mcp_context_string)
-            - enhanced_prompt: Original prompt (unchanged)
-            - mcp_context_string: Formatted context to add to system prompt
-        """
-        if not session_data:
-            logger.debug("No session data provided for MCP context")
-            return prompt, ""
-        
-        try:
-            # Initialize MCP service with JWT token if available
-            jwt_token = session_data.get('jwt_token')
-            if not jwt_token:
-                logger.debug("No JWT token in session data for MCP")
-                return prompt, ""
-            
-            # Initialize MCP service if not already done
-            if not self.mcp_service.initialized:
-                success = await self.mcp_service.initialize(session_data)
-                if not success:
-                    logger.warning("Failed to initialize MCP service")
-                    return prompt, ""
-            
-            # Determine context type based on prompt content
-            context_type = self._determine_context_type(prompt)
-            
-            # Get relevant context from MCP service
-            context = await self.mcp_service.get_context_for_prompt(prompt, context_type)
-            
-            # Format context for LLM
-            if context:
-                mcp_context = self.mcp_service.format_context_for_llm(context)
-                if mcp_context:
-                    logger.info(f"Successfully enhanced prompt with MCP context (type: {context_type})")
-                    return prompt, mcp_context
-            
-            logger.debug("No MCP context retrieved")
-            return prompt, ""
-            
-        except Exception as e:
-            logger.error(f"Error enhancing prompt with MCP context: {str(e)}")
-            return prompt, ""
-    
-    def _determine_context_type(self, prompt: str) -> str:
-        """Determine what type of context to fetch based on the prompt.
-        
-        Analyzes the user's prompt to determine the most relevant context type:
-        - 'full': For general conversation needing comprehensive context
-        - 'preferences': For questions about sleep, sounds, or preferences
-        - 'minimal': For simple queries needing minimal context
-        
-        Args:
-            prompt: The user's input prompt
-            
-        Returns:
-            str: Context type ('full', 'preferences', or 'minimal')
-        """
-        import re
-        prompt_lower = prompt.lower()
-        
-        # Keywords that suggest needing preference context
-        preference_keywords = [
-            'sleep', 'sound', 'relax', 'prefer', 'like', 'favorite',
-            'recommend', 'suggest', 'help me', 'what should', 'meditation',
-            'noise', 'music', 'calm', 'anxiety', 'stress'
-        ]
-        
-        # Keywords that suggest needing minimal context
-        # Use word boundaries for short words to avoid false matches
-        minimal_keywords = [
-            'what time', 'how are', 'hello', r'\bhi\b', 'thanks', r'\bbye\b',
-            'weather', 'date', r'\bday\b', r'\btime\b'
-        ]
-        
-        # Check for preference-related queries
-        if any(keyword in prompt_lower for keyword in preference_keywords):
-            return 'preferences'
-        
-        # Check for simple queries (with word boundary checking for short words)
-        for keyword in minimal_keywords:
-            if keyword.startswith(r'\b') and keyword.endswith(r'\b'):
-                # Use regex for word boundary checking
-                if re.search(keyword, prompt_lower):
-                    return 'minimal'
-            else:
-                # Use simple substring matching for phrases
-                if keyword in prompt_lower:
-                    return 'minimal'
-        
-        # Default to full context for general conversation
-        return 'full'
