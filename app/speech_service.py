@@ -257,7 +257,7 @@ class SpeechService:
                         with self.client.audio.speech.with_streaming_response.create(
                             model=model,
                             voice=voice,
-                            speed=1.2,  # Slightly faster speech
+                            speed=1.1,  # Slightly faster speech
                             input=text,
                             response_format="mp3",  # MP3 for streaming
                         ) as response:

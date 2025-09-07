@@ -1,0 +1,427 @@
+"""MCP (Model Context Protocol) integration for enhanced LLM capabilities.
+
+This module provides integration with MCP servers to extend AWS Bedrock Claude
+with access to external tools and resources. MCP enables standardized
+communication between LLMs and external systems.
+
+Key Features:
+1. MCP Server Connection: Manage connections to MCP servers via stdio/SSE
+2. Tool Discovery: Automatically discover available tools from MCP servers
+3. Bedrock Integration: Convert MCP tools to Bedrock Converse API format
+4. Tool Execution: Execute MCP tools and handle responses
+5. Session Management: Handle MCP sessions with proper cleanup
+
+Architecture:
+- Uses official MCP Python SDK for protocol implementation
+- Supports stdio and SSE transport mechanisms
+- Integrates with AWS Bedrock Converse API for tool calling
+- Manages async connections with proper cleanup
+
+Configuration:
+    MCP_ENABLED: Enable/disable MCP integration (default: true)
+    MCP_SERVER_PATH: Path to MCP server script or executable
+    MCP_SERVER_TYPE: Transport type (stdio, sse)
+    MCP_SERVER_URL: URL for SSE-based MCP servers
+
+Example:
+    mcp_integration = MCPIntegration()
+    await mcp_integration.connect_to_server("/path/to/mcp_server.py")
+    tools = mcp_integration.convert_tools_to_bedrock_format()
+"""
+
+import json
+import logging
+import asyncio
+from typing import Dict, List, Any, Optional, Tuple
+from contextlib import AsyncExitStack
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.client.sse import sse_client
+import httpx
+
+logger = logging.getLogger(__name__)
+
+
+class MCPIntegration:
+    """Manages MCP server connections for enhanced LLM capabilities.
+    
+    This class provides a bridge between MCP servers and AWS Bedrock,
+    allowing Claude to access external tools and resources through the
+    Model Context Protocol.
+    
+    Attributes:
+        session: Active MCP client session
+        exit_stack: Context manager for proper resource cleanup
+        available_tools: Dictionary of discovered MCP tools
+        available_resources: Dictionary of available MCP resources
+        available_prompts: Dictionary of available MCP prompts
+        transport_type: Type of transport (stdio or sse)
+    """
+    
+    def __init__(self):
+        """Initialize MCP integration manager."""
+        self.session: Optional[ClientSession] = None
+        self.exit_stack = AsyncExitStack()
+        self.available_tools: Dict[str, Any] = {}
+        self.available_resources: Dict[str, Any] = {}
+        self.available_prompts: Dict[str, Any] = {}
+        self.transport_type: Optional[str] = None
+        self._connected: bool = False
+        
+    async def connect_to_stdio_server(self, server_script_path: str, 
+                                     args: Optional[List[str]] = None,
+                                     env: Optional[Dict[str, str]] = None) -> None:
+        """Connect to an MCP server via stdio transport.
+        
+        Establishes a connection to an MCP server that communicates via
+        standard input/output streams. This is suitable for local servers
+        or scripts.
+        
+        Args:
+            server_script_path: Path to the MCP server script or executable
+            args: Additional command-line arguments for the server
+            env: Environment variables to pass to the server process
+            
+        Raises:
+            ConnectionError: If connection to server fails
+            ValueError: If already connected to a server
+        """
+        if self._connected:
+            raise ValueError("Already connected to an MCP server")
+            
+        try:
+            # Prepare server parameters
+            server_params = StdioServerParameters(
+                command="python",
+                args=[server_script_path] + (args or []),
+                env=env
+            )
+            
+            # Establish connection
+            stdio_transport = await self.exit_stack.enter_async_context(
+                stdio_client(server_params)
+            )
+            read_stream, write_stream = stdio_transport
+            
+            # Create session
+            self.session = await self.exit_stack.enter_async_context(
+                ClientSession(read_stream, write_stream)
+            )
+            
+            # Initialize session
+            await self.session.initialize()
+            
+            # Discover available capabilities
+            await self._discover_capabilities()
+            
+            self.transport_type = "stdio"
+            self._connected = True
+            
+            logger.info(f"Connected to MCP stdio server: {server_script_path}")
+            logger.info(f"Available tools: {len(self.available_tools)}")
+            logger.info(f"Available resources: {len(self.available_resources)}")
+            logger.info(f"Available prompts: {len(self.available_prompts)}")
+            
+        except Exception as e:
+            logger.error(f"Failed to connect to MCP stdio server: {str(e)}")
+            await self.cleanup()
+            raise ConnectionError(f"MCP connection failed: {str(e)}")
+    
+    async def connect_to_sse_server(self, server_url: str,
+                                   headers: Optional[Dict[str, str]] = None) -> None:
+        """Connect to an MCP server via Server-Sent Events (SSE).
+        
+        Establishes a connection to a remote MCP server that communicates
+        via SSE. This is suitable for cloud-based or remote servers.
+        
+        Args:
+            server_url: URL of the SSE-based MCP server
+            headers: Optional HTTP headers for authentication
+            
+        Raises:
+            ConnectionError: If connection to server fails
+            ValueError: If already connected to a server
+        """
+        if self._connected:
+            raise ValueError("Already connected to an MCP server")
+            
+        try:
+            # Create HTTP client
+            http_client = httpx.AsyncClient(headers=headers)
+            
+            # Establish SSE connection
+            sse_transport = await self.exit_stack.enter_async_context(
+                sse_client(server_url, http_client)
+            )
+            read_stream, write_stream = sse_transport
+            
+            # Create session
+            self.session = await self.exit_stack.enter_async_context(
+                ClientSession(read_stream, write_stream)
+            )
+            
+            # Initialize session
+            await self.session.initialize()
+            
+            # Discover available capabilities
+            await self._discover_capabilities()
+            
+            self.transport_type = "sse"
+            self._connected = True
+            
+            logger.info(f"Connected to MCP SSE server: {server_url}")
+            logger.info(f"Available tools: {len(self.available_tools)}")
+            logger.info(f"Available resources: {len(self.available_resources)}")
+            logger.info(f"Available prompts: {len(self.available_prompts)}")
+            
+        except Exception as e:
+            logger.error(f"Failed to connect to MCP SSE server: {str(e)}")
+            await self.cleanup()
+            raise ConnectionError(f"MCP SSE connection failed: {str(e)}")
+    
+    async def _discover_capabilities(self) -> None:
+        """Discover available tools, resources, and prompts from MCP server.
+        
+        Queries the connected MCP server for its available capabilities
+        and stores them for later use.
+        """
+        if not self.session:
+            return
+            
+        try:
+            # Get available tools
+            tools_response = await self.session.list_tools()
+            for tool in tools_response.tools:
+                self.available_tools[tool.name] = tool
+                logger.debug(f"Discovered tool: {tool.name}")
+            
+            # Get available resources
+            resources_response = await self.session.list_resources()
+            for resource in resources_response.resources:
+                self.available_resources[resource.uri] = resource
+                logger.debug(f"Discovered resource: {resource.uri}")
+            
+            # Get available prompts
+            prompts_response = await self.session.list_prompts()
+            for prompt in prompts_response.prompts:
+                self.available_prompts[prompt.name] = prompt
+                logger.debug(f"Discovered prompt: {prompt.name}")
+                
+        except Exception as e:
+            logger.warning(f"Error discovering MCP capabilities: {str(e)}")
+    
+    def convert_tools_to_bedrock_format(self) -> List[Dict[str, Any]]:
+        """Convert MCP tools to AWS Bedrock Converse API format.
+        
+        Transforms MCP tool definitions into the format expected by
+        AWS Bedrock's Converse API for tool calling.
+        
+        Returns:
+            List[Dict]: Tools formatted for Bedrock Converse API
+        """
+        bedrock_tools = []
+        
+        for tool_name, tool in self.available_tools.items():
+            # Build tool specification for Bedrock
+            bedrock_tool = {
+                "toolSpec": {
+                    "name": tool_name,
+                    "description": tool.description or f"MCP tool: {tool_name}",
+                    "inputSchema": {
+                        "json": tool.inputSchema if tool.inputSchema else {
+                            "type": "object",
+                            "properties": {},
+                            "required": []
+                        }
+                    }
+                }
+            }
+            bedrock_tools.append(bedrock_tool)
+            
+        return bedrock_tools
+    
+    async def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
+        """Execute an MCP tool and return the result.
+        
+        Calls a specific MCP tool with the provided arguments and
+        returns the result as a string.
+        
+        Args:
+            tool_name: Name of the MCP tool to execute
+            arguments: Arguments to pass to the tool
+            
+        Returns:
+            str: Tool execution result as text
+            
+        Raises:
+            ValueError: If not connected or tool not found
+            RuntimeError: If tool execution fails
+        """
+        if not self.session:
+            raise ValueError("Not connected to MCP server")
+            
+        if tool_name not in self.available_tools:
+            raise ValueError(f"Tool '{tool_name}' not found in available tools")
+            
+        try:
+            # Execute the tool
+            result = await self.session.call_tool(tool_name, arguments)
+            
+            # Process result based on content type
+            if result.content:
+                # Handle different content types
+                content_items = []
+                for item in result.content:
+                    if hasattr(item, 'text'):
+                        content_items.append(item.text)
+                    elif hasattr(item, 'type') and item.type == 'text':
+                        content_items.append(item.text)
+                    else:
+                        content_items.append(str(item))
+                        
+                return "\n".join(content_items)
+            
+            return "Tool executed successfully (no output)"
+            
+        except Exception as e:
+            logger.error(f"Failed to execute tool '{tool_name}': {str(e)}")
+            raise RuntimeError(f"Tool execution failed: {str(e)}")
+    
+    async def get_resource(self, resource_uri: str) -> str:
+        """Retrieve content from an MCP resource.
+        
+        Fetches the content of a specific MCP resource by its URI.
+        
+        Args:
+            resource_uri: URI of the resource to retrieve
+            
+        Returns:
+            str: Resource content as text
+            
+        Raises:
+            ValueError: If not connected or resource not found
+            RuntimeError: If resource retrieval fails
+        """
+        if not self.session:
+            raise ValueError("Not connected to MCP server")
+            
+        if resource_uri not in self.available_resources:
+            raise ValueError(f"Resource '{resource_uri}' not found")
+            
+        try:
+            # Read the resource
+            result = await self.session.read_resource(resource_uri)
+            
+            # Process content
+            if result.contents:
+                content_items = []
+                for item in result.contents:
+                    if hasattr(item, 'text'):
+                        content_items.append(item.text)
+                    elif hasattr(item, 'uri'):
+                        # Handle embedded resources
+                        content_items.append(f"[Resource: {item.uri}]")
+                    else:
+                        content_items.append(str(item))
+                        
+                return "\n".join(content_items)
+                
+            return "Resource is empty"
+            
+        except Exception as e:
+            logger.error(f"Failed to get resource '{resource_uri}': {str(e)}")
+            raise RuntimeError(f"Resource retrieval failed: {str(e)}")
+    
+    async def get_prompt(self, prompt_name: str, arguments: Optional[Dict[str, Any]] = None) -> str:
+        """Get a formatted prompt from the MCP server.
+        
+        Retrieves and formats a prompt template from the MCP server.
+        
+        Args:
+            prompt_name: Name of the prompt to retrieve
+            arguments: Optional arguments for prompt formatting
+            
+        Returns:
+            str: Formatted prompt text
+            
+        Raises:
+            ValueError: If not connected or prompt not found
+            RuntimeError: If prompt retrieval fails
+        """
+        if not self.session:
+            raise ValueError("Not connected to MCP server")
+            
+        if prompt_name not in self.available_prompts:
+            raise ValueError(f"Prompt '{prompt_name}' not found")
+            
+        try:
+            # Get the prompt
+            result = await self.session.get_prompt(prompt_name, arguments or {})
+            
+            # Process messages
+            if result.messages:
+                prompt_parts = []
+                for message in result.messages:
+                    role = message.role
+                    content = message.content
+                    
+                    if isinstance(content, str):
+                        prompt_parts.append(f"[{role}]: {content}")
+                    elif isinstance(content, list):
+                        # Handle multi-part content
+                        content_text = " ".join(
+                            item.text if hasattr(item, 'text') else str(item)
+                            for item in content
+                        )
+                        prompt_parts.append(f"[{role}]: {content_text}")
+                        
+                return "\n".join(prompt_parts)
+                
+            return "Prompt has no content"
+            
+        except Exception as e:
+            logger.error(f"Failed to get prompt '{prompt_name}': {str(e)}")
+            raise RuntimeError(f"Prompt retrieval failed: {str(e)}")
+    
+    async def cleanup(self) -> None:
+        """Clean up MCP connections and resources.
+        
+        Properly closes all connections and releases resources.
+        Should be called when shutting down or switching servers.
+        """
+        try:
+            await self.exit_stack.aclose()
+            self.session = None
+            self.available_tools.clear()
+            self.available_resources.clear()
+            self.available_prompts.clear()
+            self._connected = False
+            logger.info("MCP integration cleaned up")
+        except Exception as e:
+            logger.error(f"Error during MCP cleanup: {str(e)}")
+    
+    @property
+    def is_connected(self) -> bool:
+        """Check if connected to an MCP server.
+        
+        Returns:
+            bool: True if connected, False otherwise
+        """
+        return self._connected
+    
+    def get_capabilities_summary(self) -> Dict[str, Any]:
+        """Get a summary of available MCP capabilities.
+        
+        Returns:
+            Dict: Summary of tools, resources, and prompts
+        """
+        return {
+            "connected": self._connected,
+            "transport": self.transport_type,
+            "tools": list(self.available_tools.keys()),
+            "resources": list(self.available_resources.keys()),
+            "prompts": list(self.available_prompts.keys()),
+            "tool_count": len(self.available_tools),
+            "resource_count": len(self.available_resources),
+            "prompt_count": len(self.available_prompts)
+        }

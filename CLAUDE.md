@@ -44,11 +44,10 @@ The core flow is: `Audio Input → STT → LLM → TTS → Audio Output`
 ### Setup
 ```bash
 # Create virtual environment
-python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+uv init
 
 # Install dependencies
-pip install -r requirements.txt
+uv install -r requirements.txt
 
 # Copy environment configuration
 cp .env.example .env
@@ -58,38 +57,10 @@ cp .env.example .env
 ### Running the Application
 ```bash
 # Development mode (uses run.py entry point)
-python run.py
+uv run run.py
 
 # Production with gunicorn
 gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
-```
-
-### Testing
-```bash
-# Install test dependencies (requirements-dev.txt required)
-pip install -r requirements-dev.txt
-
-# Run all tests
-pytest
-
-# Run with coverage
-pytest --cov=app --cov-report=html
-
-# Run specific test categories
-pytest tests/unit/
-pytest tests/integration/
-pytest tests/performance/ -m performance
-```
-
-### Code Quality
-Based on CI configuration:
-```bash
-# Security checks
-bandit -r app
-safety check
-
-# Pre-commit hooks (configuration file required)
-pre-commit run --all-files
 ```
 
 ## Important Configuration
@@ -160,3 +131,26 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 - Use `socketio.test_client()` for WebSocket testing
 - Test audio buffer behavior with various chunk sizes
 - Verify rate limiting and error handling
+
+## MCP Integration
+
+This application now supports Model Context Protocol (MCP) for enhanced LLM capabilities:
+
+### Key MCP Components
+- **MCPIntegration** (`app/mcp_integration.py`): Core MCP client implementation
+- **Enhanced LLMService**: Integrates MCP tools via AWS Bedrock Converse API
+- **MCPConfig** (`app/mcp_config.py`): Server configuration management
+- **Test Server** (`mcp_servers/test_server.py`): Sample MCP server
+
+### MCP Configuration
+```env
+MCP_ENABLED=true
+MCP_CONFIG_FILE=mcp_servers.json
+```
+
+### Testing MCP
+```bash
+python test_mcp_integration.py
+```
+
+See `MCP_INTEGRATION.md` for detailed documentation.
