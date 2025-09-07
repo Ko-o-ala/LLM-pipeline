@@ -34,7 +34,7 @@ import json
 import logging
 import asyncio
 import os
-from typing import Optional, List, Dict, Any, AsyncGenerator, Tuple
+from typing import Optional, List, Dict, Any, Tuple
 import boto3
 from botocore.exceptions import ClientError
 from flask import current_app
@@ -201,143 +201,8 @@ class LLMService:
         except Exception as e:
             logger.error(f"Failed to initialize MCP: {str(e)}")
             self.use_mcp = False
-    
-    async def generate_response_with_mcp(
-        self,
-        prompt: str,
-        conversation_history: Optional[List[Dict[str, str]]] = None,
-        max_tokens: Optional[int] = None,
-        temperature: Optional[float] = None,
-        system_prompt: Optional[str] = None,
-        session_data: Optional[Dict] = None
-    ) -> Optional[str]:
-        """Generate response with MCP tool support via Bedrock Converse API.
-        
-        Uses AWS Bedrock's Converse API with tool calling capabilities to
-        integrate MCP tools into the response generation process.
-        
-        Args:
-            prompt: The user's input text to respond to
-            conversation_history: List of previous conversation turns
-            max_tokens: Maximum tokens in response
-            temperature: Creativity of response (0.0-1.0)
-            system_prompt: System instructions for the model
-            session_data: Optional session data for context
-            
-        Returns:
-            Optional[str]: Generated response text with tool results
-        """
-        if not self.bedrock_runtime:
-            self._init_bedrock()
-            if not self.bedrock_runtime:
-                logger.error("Bedrock runtime not initialized")
-                return None
-        
-        try:
-            # Get configuration
-            model_id = self._get_config_value('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
-            max_tokens = max_tokens or int(self._get_config_value('BEDROCK_MAX_TOKENS', '1024'))
-            temperature = temperature or float(self._get_config_value('BEDROCK_TEMPERATURE', '0.7'))
-            
-            # Prepare messages for Converse API
-            messages = self._prepare_converse_messages(prompt, conversation_history)
-            
-            # Prepare system prompt
-            if not system_prompt:
-                system_prompt = self._get_default_system_prompt()
-            
-            # Build request parameters
-            request_params = {
-                "modelId": model_id,
-                "messages": messages,
-                "inferenceConfig": {
-                    "maxTokens": max_tokens,
-                    "temperature": temperature
-                },
-                "system": [{"text": system_prompt}]
-            }
-            
-            # Add MCP tools if available
-            if self.use_mcp and self.mcp_integration and self.mcp_integration.is_connected:
-                tools = self.mcp_integration.convert_tools_to_bedrock_format()
-                if tools:
-                    request_params["toolConfig"] = {
-                        "tools": tools,
-                        "toolChoice": {"auto": {}}
-                    }
-                    logger.debug(f"Added {len(tools)} MCP tools to request")
-            
-            # Make Converse API call
-            loop = asyncio.get_event_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: self.bedrock_runtime.converse(**request_params)
-            )
-            
-            # Process response and handle tool calls
-            output_message = response.get("output", {}).get("message", {})
-            
-            # Check if tools were used
-            if "toolUse" in output_message:
-                # Process tool calls
-                tool_results = []
-                
-                for tool_use in output_message.get("toolUse", []):
-                    tool_name = tool_use["name"]
-                    tool_input = tool_use["input"]
-                    tool_use_id = tool_use["toolUseId"]
-                    
-                    logger.info(f"Executing MCP tool: {tool_name}")
-                    
-                    try:
-                        # Execute tool via MCP
-                        result = await self.mcp_integration.execute_tool(tool_name, tool_input)
-                        
-                        tool_results.append({
-                            "toolUseId": tool_use_id,
-                            "content": [{"text": result}]
-                        })
-                        
-                    except Exception as e:
-                        logger.error(f"Tool execution failed: {str(e)}")
-                        tool_results.append({
-                            "toolUseId": tool_use_id,
-                            "content": [{"text": f"Tool execution failed: {str(e)}"}]
-                        })
-                
-                # Add tool results to conversation and make follow-up call
-                messages.append(output_message)
-                messages.append({
-                    "role": "user",
-                    "content": tool_results
-                })
-                
-                # Make follow-up call with tool results
-                request_params["messages"] = messages
-                response = await loop.run_in_executor(
-                    None,
-                    lambda: self.bedrock_runtime.converse(**request_params)
-                )
-            
-            # Extract final text response
-            final_message = response.get("output", {}).get("message", {})
-            if final_message.get("content"):
-                for content in final_message["content"]:
-                    if content.get("text"):
-                        return content["text"]
-            
-            return None
-            
-        except ClientError as e:
-            error_code = e.response['Error']['Code']
-            error_message = e.response['Error']['Message']
-            logger.error(f"Bedrock Converse API error ({error_code}): {error_message}")
-            return None
-            
-        except Exception as e:
-            logger.error(f"Failed to generate response with MCP: {str(e)}")
-            return None
-    
+
+
     async def generate_response(
         self,
         prompt: str,
@@ -345,16 +210,13 @@ class LLMService:
         max_tokens: Optional[int] = None,
         temperature: Optional[float] = None,
         system_prompt: Optional[str] = None,
-        session_data: Optional[Dict] = None
+        session_data: Optional[Dict] = None,
+        max_iterations: int = 3
     ) -> Optional[str]:
-        """Generate a response asynchronously using Claude.
+        """Generate response with MCP tool support via Bedrock Converse API.
 
-        Async wrapper around the synchronous Bedrock API using run_in_executor.
-        This allows the method to be used in async contexts without blocking
-        the event loop.
-
-        The method follows the same process as generate_response_sync but runs
-        in a thread pool executor for non-blocking operation.
+        Uses AWS Bedrock's Converse API with tool calling capabilities to
+        integrate MCP tools into the response generation process.
 
         Args:
             prompt: The user's input text to respond to
@@ -368,191 +230,129 @@ class LLMService:
 
         Note:
             While this method is async, the underlying Bedrock API is synchronous.
-            For true streaming, use generate_response_stream instead.
+            Both MCP and non-MCP responses use the invoke API for consistency.
         """
-        if not self.bedrock_runtime:
-            self._init_bedrock()
-            if not self.bedrock_runtime:
-                logger.error("Bedrock runtime not initialized")
-                return None
-
         try:
-            # Get configuration with Flask config priority over environment variables
-            model_id: str = (current_app.config.get('BEDROCK_MODEL_ID') if current_app else None) or \
-                          os.getenv('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
-            max_tokens = max_tokens or \
-                        (current_app.config.get('BEDROCK_MAX_TOKENS') if current_app else None) or \
-                        int(os.getenv('BEDROCK_MAX_TOKENS', '1024'))
-            temperature = temperature or \
-                         (current_app.config.get('BEDROCK_TEMPERATURE') if current_app else None) or \
-                         float(os.getenv('BEDROCK_TEMPERATURE', '0.7'))
+            # Get configuration
+            model_id = self._get_config_value('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
+            max_tokens = max_tokens or int(self._get_config_value('BEDROCK_MAX_TOKENS', '1024'))
+            temperature = temperature or float(self._get_config_value('BEDROCK_TEMPERATURE', '0.7'))
 
-            # Use MCP-enhanced generation if available
+            # Prepare messages for Converse API
+            messages = self._prepare_converse_messages(prompt, conversation_history)
+
+            # Prepare system prompt
+            if not system_prompt:
+                system_prompt = self._get_default_system_prompt()
+
+            # Build request parameters
+            request_params = {
+                "modelId": model_id,
+                "messages": messages,
+                "inferenceConfig": {
+                    "maxTokens": max_tokens,
+                    "temperature": temperature
+                },
+                "system": [{"text": system_prompt}]
+            }
+
+            # Add MCP tools if available
             if self.use_mcp and self.mcp_integration and self.mcp_integration.is_connected:
-                return await self.generate_response_with_mcp(
-                    prompt, conversation_history, max_tokens, temperature, 
-                    system_prompt, session_data
-                )
-            
-            # Prepare messages
-            messages = self._prepare_messages(prompt, conversation_history)
+                tools = self.mcp_integration.convert_tools_to_bedrock_format()
+                if tools:
+                    request_params["toolConfig"] = {
+                        "tools": tools,
+                        "toolChoice": {"auto": {}}
+                    }
+                    logger.debug(f"Added {len(tools)} MCP tools to request")
 
-            # Prepare system prompt
-            if not system_prompt:
-                system_prompt = self._get_default_system_prompt()
+            # Check if tools were used and process them if needed
+            for iteration in range(max_iterations):
+                logger.info(f"Converse API call, iteration {iteration + 1}")
+                logger.debug(f"Converse request params: {json.dumps(request_params)}")
 
-            # Prepare request body for Claude
-            request_body = {
-                "anthropic_version": "bedrock-2023-05-31",
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "system": system_prompt,
-                "messages": messages
-            }
+                response = self.bedrock_runtime.converse(**request_params)
 
-            # Make request
-            loop = asyncio.get_event_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: self.bedrock_runtime.invoke_model(
-                    modelId=model_id,
-                    contentType="application/json",
-                    accept="application/json",
-                    body=json.dumps(request_body)
-                )
-            )
+                logger.debug(f"Converse response: {json.dumps(response)}")
 
-            # Parse response
-            response_body = json.loads(response['body'].read())
+                # Get the output message
+                output_message = response.get("output", {}).get("message", {})
+                stop_reason = response.get("stopReason", "")
 
-            # Extract text from Claude response
-            if 'content' in response_body and response_body['content']:
-                response_text = response_body['content'][0]['text']
-                logger.info(f"Generated response: {response_text[:50]}...")
-                return response_text
-            else:
-                logger.error("No content in response")
-                return None
+                # Append output message to conversation
+                messages.append(output_message)
+
+                tool_results: List[Dict[str, Any]] = []
+
+                # Check if the model wants to use tools
+                if stop_reason == "tool_use" and output_message.get("content"):
+
+                    tool_use = None
+
+                    for content in output_message["content"]:
+                        if content.get("toolUse"):
+                            tool_use = content
+                            break
+
+                    tool_name = tool_use["toolUse"]["name"]
+                    tool_input = tool_use["toolUse"]["input"]
+                    tool_use_id = tool_use["toolUse"]["toolUseId"]
+
+                    logger.info(f"Executing MCP tool \"{tool_name}\" with input: {tool_input}")
+
+                    try:
+                        # Execute tool via MCP
+                        result = await self.mcp_integration.execute_tool(tool_name, tool_input)
+
+                        logger.info(f"Tool \"{tool_name}\" executed successfully")
+                        logger.debug(f"Tool result: {result}")
+
+                        tool_results.append({
+                            "toolUseId": tool_use_id,
+                            "content": [{"text": result}]
+                        })
+
+                    except Exception as e:
+                        logger.error(f"Tool execution failed: {str(e)}")
+                        tool_results.append({
+                            "toolUseId": tool_use_id,
+                            "content": [{"text": f"Tool execution failed: {str(e)}"}],
+                            "status": "error"
+                        })
+
+                # Add tool results to conversation and make follow-up call
+                for tool_result in tool_results:
+                    messages.append({
+                        "role": "user",
+                        "content": [
+                            {
+                                "toolResult": tool_result
+                            }
+                        ]
+                    })
+
+                # Make follow-up call with tool results
+                request_params["messages"] = messages
+
+            # Extract final text response
+            final_message = response.get("output", {}).get("message", {})
+            if final_message.get("content"):
+                for content in final_message["content"]:
+                    if content.get("text"):
+                        return content["text"]
+
+            return None
 
         except ClientError as e:
             error_code = e.response['Error']['Code']
             error_message = e.response['Error']['Message']
-            logger.error(f"Bedrock API error ({error_code}): {error_message}")
+            logger.error(f"Bedrock Converse API error ({error_code}): {error_message}")
             return None
 
         except Exception as e:
-            logger.error(f"Failed to generate response: {str(e)}")
+            logger.error(f"Failed to generate response with MCP: {str(e)}")
             return None
-    
-    async def generate_response_stream(
-        self,
-        prompt: str,
-        conversation_history: Optional[List[Dict[str, str]]] = None,
-        max_tokens: Optional[int] = None,
-        temperature: Optional[float] = None,
-        session_data: Optional[Dict] = None
-    ) -> AsyncGenerator[str, None]:
-        """Stream response generation for lower latency.
-        
-        Uses AWS Bedrock's streaming API to receive the response in chunks
-        as it's generated. This reduces perceived latency as the user can
-        see the response being typed out in real-time.
-        
-        The streaming response follows the Server-Sent Events format with
-        different event types. This method filters for text deltas and
-        yields them as they arrive.
-        
-        Args:
-            prompt: The user's input text to respond to
-            conversation_history: List of previous conversation turns
-            max_tokens: Maximum tokens in response (default: from config)
-            temperature: Creativity of response, 0.0-1.0 (default: from config)
-            session_data: Optional session data for context
-        Yields:
-            str: Text chunks as they are generated by the model
-            
-        Note:
-            The streaming API may have higher latency for the first token
-            but provides better user experience for longer responses.
-        """
-        if not self.bedrock_runtime:
-            self._init_bedrock()
-            if not self.bedrock_runtime:
-                logger.error("Bedrock runtime not initialized")
-                return
-        
-        try:
-            # Get configuration with Flask config priority over environment variables
-            model_id: str = (current_app.config.get('BEDROCK_MODEL_ID') if current_app else None) or \
-                          os.getenv('BEDROCK_MODEL_ID', 'us.anthropic.claude-sonnet-4-20250514-v1:0')
-            max_tokens = max_tokens or \
-                        (current_app.config.get('BEDROCK_MAX_TOKENS') if current_app else None) or \
-                        int(os.getenv('BEDROCK_MAX_TOKENS', '1024'))
-            temperature = temperature or \
-                         (current_app.config.get('BEDROCK_TEMPERATURE') if current_app else None) or \
-                         float(os.getenv('BEDROCK_TEMPERATURE', '0.7'))
-            
-            # Prepare messages
-            messages = self._prepare_messages(prompt, conversation_history)
 
-            # Prepare system prompt
-            if not system_prompt:
-                system_prompt = self._get_default_system_prompt()
-
-            # Prepare request body
-            request_body = {
-                "anthropic_version": "bedrock-2023-05-31",
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "system": system_prompt,
-                "messages": messages
-            }
-            
-            # Make streaming request
-            loop = asyncio.get_event_loop()
-            response = await loop.run_in_executor(
-                None,
-                lambda: self.bedrock_runtime.invoke_model_with_response_stream(
-                    modelId=model_id,
-                    contentType="application/json",
-                    accept="application/json",
-                    body=json.dumps(request_body)
-                )
-            )
-            
-            # Process streaming response
-            stream = response.get('body')
-            if stream:
-                for event in stream:
-                    chunk = event.get('chunk')
-                    if chunk:
-                        # Decode the chunk data
-                        chunk_data = json.loads(chunk.get('bytes').decode())
-                        
-                        # Claude sends different event types during streaming:
-                        # - message_start: Initial metadata
-                        # - content_block_start: Beginning of content
-                        # - content_block_delta: Actual text chunks
-                        # - content_block_stop: End of content
-                        # - message_delta: Usage statistics
-                        # - message_stop: End of message
-                        
-                        # We only care about text deltas
-                        if chunk_data.get('type') == 'content_block_delta':
-                            delta = chunk_data.get('delta', {})
-                            if delta.get('type') == 'text_delta':
-                                text = delta.get('text', '')
-                                if text:
-                                    yield text
-                                    
-        except ClientError as e:
-            error_code = e.response['Error']['Code']
-            error_message = e.response['Error']['Message']
-            logger.error(f"Bedrock streaming error ({error_code}): {error_message}")
-            
-        except Exception as e:
-            logger.error(f"Failed to stream response: {str(e)}")
-    
     def _prepare_converse_messages(self, prompt: str, conversation_history: Optional[List[Dict[str, str]]]) -> List[Dict[str, Any]]:
         """Prepare messages in Bedrock Converse API format.
         

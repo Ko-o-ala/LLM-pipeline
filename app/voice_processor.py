@@ -213,26 +213,15 @@ class VoiceProcessor:
                 # Get session data for MCP context
                 session_data = self.session_manager.get_session(session_id)
             
-            # Use streaming for faster perceived response time
-            response_text = ""
-            async for chunk in self.llm_service.generate_response_stream(
+            # Generate response using invoke API (no streaming)
+            response_text = await self.llm_service.generate_response(
                 prompt=transcription,
                 conversation_history=conversation_history,
                 session_data=session_data
-            ):
-                response_text += chunk
-                # Don't send partial updates during streaming - let frontend handle complete response
+            )
 
             if not response_text:
-                # Fallback to non-streaming
-                response_text = await self.llm_service.generate_response(
-                    prompt=transcription,
-                    conversation_history=conversation_history,
-                    session_data=session_data
-                )
-
-                if not response_text:
-                    raise ValueError("Failed to generate LLM response")
+                raise ValueError("Failed to generate LLM response")
             
             logger.info(f"LLM response complete: {response_text[:50]}...")
             
@@ -388,26 +377,15 @@ class VoiceProcessor:
                 # Get session data for MCP context
                 session_data = self.session_manager.get_session(session_id)
             
-            # Use streaming for faster perceived response time
-            response_text = ""
-            async for chunk in self.llm_service.generate_response_stream(
+            # Generate response using invoke API (no streaming)
+            response_text = await self.llm_service.generate_response(
                 prompt=text,
                 conversation_history=conversation_history,
                 session_data=session_data
-            ):
-                response_text += chunk
-                # Don't send partial updates - let frontend handle complete response
+            )
 
             if not response_text:
-                # Fallback to non-streaming
-                response_text = await self.llm_service.generate_response(
-                    prompt=text,
-                    conversation_history=conversation_history,
-                    session_data=session_data
-                )
-
-                if not response_text:
-                    raise ValueError("Failed to generate LLM response")
+                raise ValueError("Failed to generate LLM response")
             
             logger.info(f"LLM response complete: {response_text[:50]}...")
             

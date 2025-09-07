@@ -150,7 +150,7 @@ MCP_CONFIG_FILE=mcp_servers.json
 
 ### Testing MCP
 ```bash
-python test_mcp_integration.py
+uv run test_mcp_integration.py
 ```
 
 See `MCP_INTEGRATION.md` for detailed documentation.
