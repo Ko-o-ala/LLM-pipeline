@@ -35,6 +35,7 @@ Thread Safety:
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Optional, List, Dict, Any, Callable, Set
 from concurrent.futures import ThreadPoolExecutor
 from flask import current_app
@@ -42,6 +43,7 @@ from flask import current_app
 from .speech_service import SpeechService
 from .llm_service import LLMService
 from .session_manager import SessionManager
+from .mcp_config import MCPConfig
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +78,7 @@ class VoiceProcessor:
                            conversation history will not be persisted.
         """
         self.speech_service: SpeechService = SpeechService()
-        self.llm_service: LLMService = LLMService()
+        self.llm_service: LLMService = LLMService(use_mcp=True)
         self.session_manager: Optional[SessionManager] = session_manager
 
         # Callback functions for pipeline stages
@@ -87,7 +89,7 @@ class VoiceProcessor:
         
         # Track active processing sessions
         self.active_sessions: Set[str] = set()
-    
+
     def process_audio(
         self,
         audio_data: bytes,
