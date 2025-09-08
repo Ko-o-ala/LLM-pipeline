@@ -42,6 +42,7 @@ from flask import current_app
 from .speech_service import SpeechService
 from .llm_service import LLMService
 from .session_manager import SessionManager
+from .mcp_config import MCPConfig
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ class VoiceProcessor:
                            conversation history will not be persisted.
         """
         self.speech_service: SpeechService = SpeechService()
-        self.llm_service: LLMService = LLMService()
+        self.llm_service: LLMService = LLMService(use_mcp=True)
         self.session_manager: Optional[SessionManager] = session_manager
 
         # Callback functions for pipeline stages
@@ -87,6 +88,70 @@ class VoiceProcessor:
         
         # Track active processing sessions
         self.active_sessions: Set[str] = set()
+        
+        # Track MCP initialization status
+        self.mcp_initialized: bool = False
+
+        if not self.mcp_initialized and self.llm_service.use_mcp:
+            self._sync_initialize_mcp()
+
+    def _sync_initialize_mcp(self) -> None:
+        """Synchronously initialize MCP using a new event loop."""
+        import asyncio
+        try:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(self._initialize_mcp())
+        except Exception as e:
+            logger.error(f"Failed to initialize MCP: {str(e)}")
+            # Don't fail construction, fall back to lazy init
+            self.mcp_initialized = False
+        finally:
+            loop.close()
+
+    async def _initialize_mcp(self) -> None:
+        """Initialize MCP integration if enabled in configuration."""
+        try:
+            # Check if already initialized
+            if self.mcp_initialized:
+                return
+            
+            # Check if MCP is enabled
+            if not self.llm_service.use_mcp:
+                logger.info("MCP is not enabled in LLM service")
+                return
+            
+            # Get MCP configuration
+            mcp_config = MCPConfig()
+            
+            # Get default server configuration
+            server_config = mcp_config.get_server_config()
+            
+            if not server_config:
+                logger.warning("No MCP server configuration found")
+                return
+            
+            logger.info(f"Initializing MCP with server: {mcp_config.default_server}")
+            
+            # Initialize MCP connection
+            await self.llm_service.add_mcp_server(server_config)
+            
+            # Check MCP status
+            status = self.llm_service.get_mcp_status()
+            
+            if status.get("connected"):
+                self.mcp_initialized = True
+                logger.info(f"MCP initialized successfully. Available tools: {status.get('capabilities', {}).get('tools', [])}")
+            else:
+                logger.warning("MCP initialized but not connected")
+                
+        except Exception as e:
+            logger.error(f"Error initializing MCP: {str(e)}", exc_info=True)
+
+    async def _ensure_mcp_initialized(self) -> None:
+        """Ensure MCP is initialized before use (lazy initialization)."""
+        if not self.mcp_initialized and self.llm_service.use_mcp:
+            await self._initialize_mcp()
     
     def process_audio(
         self,
@@ -202,6 +267,9 @@ class VoiceProcessor:
             
             # Step 2: LLM Processing with Streaming
             logger.info(f"Starting LLM processing for session {session_id}")
+
+            # Ensure MCP is initialized if enabled (only happens once)
+            await self._ensure_mcp_initialized()
 
             # Get conversation history for context
             conversation_history = None
@@ -366,6 +434,9 @@ class VoiceProcessor:
             # Step 1: LLM Processing with Streaming
             logger.info(f"Starting LLM processing for text input from session {session_id}")
             
+            # Ensure MCP is initialized if enabled (only happens once)
+            await self._ensure_mcp_initialized()
+            
             # Get conversation history for context
             conversation_history = None
             session_data = None
@@ -502,11 +573,20 @@ class VoiceProcessor:
             dict: Statistics including:
                 - active_sessions: Number of sessions being processed
                 - active_session_ids: List of active session IDs
+                - mcp_initialized: Whether MCP is initialized
+                - mcp_status: Current MCP status if available
         """
-        return {
+        stats = {
             'active_sessions': len(self.active_sessions),
-            'active_session_ids': list(self.active_sessions)
+            'active_session_ids': list(self.active_sessions),
+            'mcp_initialized': self.mcp_initialized
         }
+        
+        # Add MCP status if available
+        if self.mcp_initialized:
+            stats['mcp_status'] = self.llm_service.get_mcp_status()
+        
+        return stats
     
     def cleanup(self) -> None:
         """Clean up resources gracefully.
@@ -514,6 +594,7 @@ class VoiceProcessor:
         Should be called on application shutdown to ensure:
         - Active processing sessions are cancelled
         - Resources are released
+        - MCP connections are closed
         
         Note:
             The voice processor uses background tasks via socketio,
@@ -526,4 +607,25 @@ class VoiceProcessor:
         if active_count > 0:
             logger.info(f"Voice processor cleanup: cancelled {active_count} active sessions")
         
+        # Clean up MCP if initialized
+        if self.mcp_initialized:
+            self._cleanup_mcp_wrapper()
+        
         logger.info("Voice processor cleaned up")
+    
+    def _cleanup_mcp_wrapper(self) -> None:
+        """Wrapper to run async MCP cleanup synchronously."""
+        import asyncio
+        try:
+            # Create new event loop for cleanup
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            
+            # Run the async cleanup
+            loop.run_until_complete(self.llm_service.cleanup())
+            logger.info("MCP connections cleaned up")
+        except Exception as e:
+            logger.error(f"Error during MCP cleanup: {str(e)}")
+        finally:
+            # Clean up the loop
+            loop.close()

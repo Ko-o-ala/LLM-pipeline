@@ -136,18 +136,22 @@ def validate_jwt_token(jwt_token: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
                         decompressed_data = decompress_integrated_data(integrated_data_raw)
                         if decompressed_data:
                             logger.info("Integrated data decompressed successfully")
+                            logger.debug(f"Decompressed data sample: {json.dumps(decompressed_data)}")
                         else:
                             logger.warning("Failed to decompress integrated data")
                     else:
                         logger.warning("No integrated data provided in response")
-                    
-                    return True, {
+
+                    result_dataset = {
                         'user': user_data,
-                        'integrated_data_raw': integrated_data_raw,
                         'integrated_data': decompressed_data,
                         'compression_info': compression_info,
                         'validated_at': datetime.now().isoformat()
                     }
+
+                    result_dataset.get('user').get('recentResult').pop('recommended_sounds', None) if result_dataset.get('user').get('recentResult') else None
+                    
+                    return True, result_dataset
                 else:
                     # Success field is False - invalid token
                     error_message = response_data.get('message', 'Token validation failed')
@@ -251,6 +255,7 @@ if __name__ == "__main__":
         print("Token valid:", valid)
         if valid:
             user_info = extract_user_info(auth_info)
+            print("Auth Info:", auth_info)
             print("User Info:", user_info)
         else:
             print("Invalid token")

@@ -239,9 +239,12 @@ class MCPIntegration:
             bedrock_tools.append(bedrock_tool)
             
         return bedrock_tools
-    
-    async def execute_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
-        """Execute an MCP tool and return the result.
+
+    async def execute_tool(
+            self, tool_name: str,
+            arguments: Dict[str, Any],
+            session_context: Optional[Dict[str, Any]] = None) -> str:
+        """Execute a tool with optional session context.
         
         Calls a specific MCP tool with the provided arguments and
         returns the result as a string.
@@ -249,6 +252,7 @@ class MCPIntegration:
         Args:
             tool_name: Name of the MCP tool to execute
             arguments: Arguments to pass to the tool
+            session_context: Optional context (e.g., auth tokens)
             
         Returns:
             str: Tool execution result as text
@@ -264,8 +268,15 @@ class MCPIntegration:
             raise ValueError(f"Tool '{tool_name}' not found in available tools")
             
         try:
+            enhanced_arguments = arguments.copy()
+
+            if session_context:
+                enhanced_arguments['auth_token'] = session_context.get('jwt_token')
+
+            logger.debug(f"Executing tool '{tool_name}' with arguments: {enhanced_arguments}")
+
             # Execute the tool
-            result = await self.session.call_tool(tool_name, arguments)
+            result = await self.session.call_tool(tool_name, enhanced_arguments)
             
             # Process result based on content type
             if result.content:

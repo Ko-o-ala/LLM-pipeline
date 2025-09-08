@@ -97,6 +97,11 @@ class Config:
     # CORS Configuration
     CORS_ORIGINS: List[str] = os.getenv('CORS_ORIGINS', '*').split(',')  # Allowed CORS origins (comma-separated)
     
+    # MCP (Model Context Protocol) Configuration
+    MCP_ENABLED: bool = os.getenv('MCP_ENABLED', 'false').lower() == 'true'  # Enable MCP integration for tool use
+    MCP_CONFIG_FILE: Optional[str] = os.getenv('MCP_CONFIG_FILE', 'mcp_servers.json')  # MCP server configuration file
+    MCP_DEFAULT_SERVER: Optional[str] = os.getenv('MCP_DEFAULT_SERVER')  # Default MCP server to use
+    
     @classmethod
     def validate(cls) -> bool:
         """Validate required configuration parameters.

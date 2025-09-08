@@ -163,7 +163,7 @@ class LLMService:
                 return value
         return os.getenv(key, default)
 
-    async def initialize_mcp(self, server_config: Dict[str, Any]) -> None:
+    async def add_mcp_server(self, server_config: Dict[str, Any]) -> None:
         """Initialize MCP integration with server configuration.
         
         Args:
@@ -211,7 +211,7 @@ class LLMService:
         temperature: Optional[float] = None,
         system_prompt: Optional[str] = None,
         session_data: Optional[Dict] = None,
-        max_iterations: int = 3
+        max_iterations: int = 5
     ) -> Optional[str]:
         """Generate response with MCP tool support via Bedrock Converse API.
 
@@ -285,40 +285,41 @@ class LLMService:
                 tool_results: List[Dict[str, Any]] = []
 
                 # Check if the model wants to use tools
-                if stop_reason == "tool_use" and output_message.get("content"):
+                if stop_reason != "tool_use":
+                    break
 
-                    tool_use = None
+                tool_use = None
 
-                    for content in output_message["content"]:
-                        if content.get("toolUse"):
-                            tool_use = content
-                            break
+                for content in output_message["content"]:
+                    if content.get("toolUse"):
+                        tool_use = content
+                        break
 
-                    tool_name = tool_use["toolUse"]["name"]
-                    tool_input = tool_use["toolUse"]["input"]
-                    tool_use_id = tool_use["toolUse"]["toolUseId"]
+                tool_name = tool_use["toolUse"]["name"]
+                tool_input = tool_use["toolUse"]["input"]
+                tool_use_id = tool_use["toolUse"]["toolUseId"]
 
-                    logger.info(f"Executing MCP tool \"{tool_name}\" with input: {tool_input}")
+                logger.info(f"Executing MCP tool \"{tool_name}\" with input: {tool_input}")
 
-                    try:
-                        # Execute tool via MCP
-                        result = await self.mcp_integration.execute_tool(tool_name, tool_input)
+                try:
+                    # Execute tool via MCP
+                    result = await self.mcp_integration.execute_tool(tool_name, tool_input, session_data)
 
-                        logger.info(f"Tool \"{tool_name}\" executed successfully")
-                        logger.debug(f"Tool result: {result}")
+                    logger.info(f"Tool \"{tool_name}\" executed successfully")
+                    logger.debug(f"Tool result: {result}")
 
-                        tool_results.append({
-                            "toolUseId": tool_use_id,
-                            "content": [{"text": result}]
-                        })
+                    tool_results.append({
+                        "toolUseId": tool_use_id,
+                        "content": [{"text": result}]
+                    })
 
-                    except Exception as e:
-                        logger.error(f"Tool execution failed: {str(e)}")
-                        tool_results.append({
-                            "toolUseId": tool_use_id,
-                            "content": [{"text": f"Tool execution failed: {str(e)}"}],
-                            "status": "error"
-                        })
+                except Exception as e:
+                    logger.error(f"Tool execution failed: {str(e)}")
+                    tool_results.append({
+                        "toolUseId": tool_use_id,
+                        "content": [{"text": f"Tool execution failed: {str(e)}"}],
+                        "status": "error"
+                    })
 
                 # Add tool results to conversation and make follow-up call
                 for tool_result in tool_results:
@@ -386,47 +387,6 @@ class LLMService:
         messages.append({
             "role": "user",
             "content": [{"text": prompt}]
-        })
-        
-        return messages
-    
-    def _prepare_messages(self, prompt: str, conversation_history: Optional[List[Dict[str, str]]]) -> List[Dict[str, Any]]:
-        """Prepare messages in Claude's expected format.
-        
-        Converts conversation history and current prompt into the message
-        format expected by Claude's API. The format requires alternating
-        user and assistant messages.
-        
-        Args:
-            prompt: Current user input
-            conversation_history: Previous conversation turns
-            
-        Returns:
-            List[Dict[str, Any]]: Messages formatted for Claude API
-            
-        Note:
-            Limits history to last 10 turns to prevent context overflow
-        """
-        messages: List[Dict[str, Any]] = []
-        
-        # Add conversation history
-        if conversation_history:
-            for turn in conversation_history[-10:]:  # Limit to last 10 turns
-                if 'user' in turn:
-                    messages.append({
-                        "role": "user",
-                        "content": turn['user']
-                    })
-                if 'assistant' in turn:
-                    messages.append({
-                        "role": "assistant",
-                        "content": turn['assistant']
-                    })
-        
-        # Add current prompt
-        messages.append({
-            "role": "user",
-            "content": prompt
         })
         
         return messages

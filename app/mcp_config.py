@@ -55,14 +55,11 @@ class MCPConfig:
         Args:
             config_file: Optional path to JSON configuration file
         """
-        self.config_file = config_file or os.getenv('MCP_CONFIG_FILE', 'mcp_servers.json')
         self.servers: Dict[str, Dict[str, Any]] = {}
         self.default_server: Optional[str] = None
         
         # Load configurations
         self._load_from_env()
-        if os.path.exists(self.config_file):
-            self._load_from_file()
     
     def _load_from_env(self) -> None:
         """Load MCP server configurations from environment variables.
