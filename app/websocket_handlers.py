@@ -53,6 +53,19 @@ logger = logging.getLogger(__name__)
 session_manager: SessionManager = SessionManager()
 voice_processor: VoiceProcessor = VoiceProcessor(session_manager=session_manager)
 
+# Schedule MCP initialization after app is ready
+def initialize_mcp_after_startup():
+    """Initialize MCP after the application has started."""
+    import time
+    time.sleep(2)  # Give the app time to fully start
+    logger.info("Triggering MCP initialization after app startup")
+    voice_processor.initialize_mcp_now()
+
+# Import threading to run initialization in background
+import threading
+mcp_init_thread = threading.Thread(target=initialize_mcp_after_startup, daemon=True)
+mcp_init_thread.start()
+
 # Rate limiting configuration
 class RateLimiter:
     """Token bucket rate limiter for WebSocket events.

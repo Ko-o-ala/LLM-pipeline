@@ -166,6 +166,10 @@ class LLMService:
     async def add_mcp_server(self, server_config: Dict[str, Any]) -> None:
         """Initialize MCP integration with server configuration.
         
+        This method intelligently handles being called from different event loop contexts.
+        If called from a temporary event loop (like during initialization), it uses
+        the sync version to ensure the connection happens in the MCP's persistent loop.
+        
         Args:
             server_config: Configuration for MCP server connection
                 - type: 'stdio' or 'sse'
@@ -182,13 +186,19 @@ class LLMService:
         server_type = server_config.get('type', 'stdio')
         
         try:
+            # Always use sync version to ensure connection in persistent loop
+            # This avoids issues with temporary event loops during initialization
+            logger.debug("Using sync connection method for MCP server to ensure persistent event loop")
+            
             if server_type == 'stdio':
-                await self.mcp_integration.connect_to_stdio_server(
+                self.mcp_integration.connect_to_stdio_server_sync(
                     server_config['path'],
                     args=server_config.get('args'),
                     env=server_config.get('env')
                 )
             elif server_type == 'sse':
+                # For now, SSE still uses async - add sync version if needed
+                logger.warning("SSE connection using async method - may have event loop issues")
                 await self.mcp_integration.connect_to_sse_server(
                     server_config['url'],
                     headers=server_config.get('headers')
@@ -199,7 +209,7 @@ class LLMService:
             logger.info(f"MCP initialized with {server_type} server")
             
         except Exception as e:
-            logger.error(f"Failed to initialize MCP: {str(e)}")
+            logger.error(f"Failed to initialize MCP: {str(e)}", exc_info=True)
             self.use_mcp = False
 
 

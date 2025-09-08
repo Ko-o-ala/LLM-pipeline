@@ -32,8 +32,10 @@ Example:
 import json
 import logging
 import asyncio
+import threading
 from typing import Dict, List, Any, Optional, Tuple
 from contextlib import AsyncExitStack
+from concurrent.futures import Future
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.sse import sse_client
@@ -68,6 +70,34 @@ class MCPIntegration:
         self.transport_type: Optional[str] = None
         self._connected: bool = False
         
+        # Event loop management for persistent connection
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.loop_thread: Optional[threading.Thread] = None
+        self.loop_ready = threading.Event()
+        
+    def connect_to_stdio_server_sync(self, server_script_path: str,
+                                    args: Optional[List[str]] = None,
+                                    env: Optional[Dict[str, str]] = None) -> None:
+        """Synchronously connect to an MCP server (wrapper for async method).
+        
+        This ensures the connection is established in the persistent event loop.
+        
+        Args:
+            server_script_path: Path to the MCP server script or executable
+            args: Additional command-line arguments for the server
+            env: Environment variables to pass to the server process
+        """
+        self._ensure_event_loop()
+        
+        # Schedule the connection in the background loop
+        future = asyncio.run_coroutine_threadsafe(
+            self.connect_to_stdio_server(server_script_path, args, env),
+            self.loop
+        )
+        
+        # Wait for connection to complete
+        future.result(timeout=10)
+    
     async def connect_to_stdio_server(self, server_script_path: str, 
                                      args: Optional[List[str]] = None,
                                      env: Optional[Dict[str, str]] = None) -> None:
@@ -240,6 +270,48 @@ class MCPIntegration:
             
         return bedrock_tools
 
+    def _run_event_loop(self):
+        """Run the event loop in a separate thread."""
+        asyncio.set_event_loop(self.loop)
+        self.loop_ready.set()
+        self.loop.run_forever()
+    
+    def _ensure_event_loop(self):
+        """Ensure the event loop is running."""
+        if not self.loop or not self.loop.is_running():
+            self.loop = asyncio.new_event_loop()
+            self.loop_thread = threading.Thread(target=self._run_event_loop, daemon=True, name="mcp-loop")
+            self.loop_thread.start()
+            self.loop_ready.wait()  # Wait for loop to be ready
+    
+    def execute_tool_sync(
+            self, tool_name: str,
+            arguments: Dict[str, Any],
+            session_context: Optional[Dict[str, Any]] = None) -> str:
+        """Synchronously execute a tool (wrapper for async execute_tool).
+        
+        This method allows synchronous code to call MCP tools by managing
+        the async execution in the background event loop.
+        
+        Args:
+            tool_name: Name of the MCP tool to execute
+            arguments: Arguments to pass to the tool
+            session_context: Optional context (e.g., auth tokens)
+            
+        Returns:
+            str: Tool execution result as text
+        """
+        self._ensure_event_loop()
+        
+        # Schedule the async execution in the background loop
+        future = asyncio.run_coroutine_threadsafe(
+            self._execute_tool_internal(tool_name, arguments, session_context),
+            self.loop
+        )
+        
+        # Wait for result with timeout
+        return future.result(timeout=30)
+    
     async def execute_tool(
             self, tool_name: str,
             arguments: Dict[str, Any],
@@ -248,6 +320,10 @@ class MCPIntegration:
         
         Calls a specific MCP tool with the provided arguments and
         returns the result as a string.
+        
+        This method intelligently handles event loop contexts:
+        - If called from the MCP's event loop, executes directly
+        - If called from a different event loop, delegates to the MCP loop
         
         Args:
             tool_name: Name of the MCP tool to execute
@@ -260,6 +336,29 @@ class MCPIntegration:
         Raises:
             ValueError: If not connected or tool not found
             RuntimeError: If tool execution fails
+        """
+        # Check if we're in the correct event loop
+        try:
+            current_loop = asyncio.get_running_loop()
+            if self.loop and current_loop != self.loop:
+                # We're in a different event loop, use sync method
+                logger.debug(f"Executing tool '{tool_name}' via sync wrapper (different event loop)")
+                return self.execute_tool_sync(tool_name, arguments, session_context)
+        except RuntimeError:
+            # No event loop running, use sync method
+            logger.debug(f"Executing tool '{tool_name}' via sync wrapper (no event loop)")
+            return self.execute_tool_sync(tool_name, arguments, session_context)
+        
+        # We're in the correct loop or don't have a persistent loop yet
+        return await self._execute_tool_internal(tool_name, arguments, session_context)
+    
+    async def _execute_tool_internal(
+            self, tool_name: str,
+            arguments: Dict[str, Any],
+            session_context: Optional[Dict[str, Any]] = None) -> str:
+        """Internal method to execute tool in the MCP event loop.
+        
+        This is the actual implementation that runs in the MCP's event loop.
         """
         if not self.session:
             raise ValueError("Not connected to MCP server")
@@ -407,6 +506,13 @@ class MCPIntegration:
             self.available_resources.clear()
             self.available_prompts.clear()
             self._connected = False
+            
+            # Stop the event loop if running
+            if self.loop and self.loop.is_running():
+                self.loop.call_soon_threadsafe(self.loop.stop)
+                if self.loop_thread and self.loop_thread.is_alive():
+                    self.loop_thread.join(timeout=2)
+            
             logger.info("MCP integration cleaned up")
         except Exception as e:
             logger.error(f"Error during MCP cleanup: {str(e)}")

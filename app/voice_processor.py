@@ -35,6 +35,7 @@ Thread Safety:
 
 import asyncio
 import logging
+import threading
 from typing import Optional, List, Dict, Any, Callable, Set
 from concurrent.futures import ThreadPoolExecutor
 from flask import current_app
@@ -91,29 +92,64 @@ class VoiceProcessor:
         
         # Track MCP initialization status
         self.mcp_initialized: bool = False
-
-        if not self.mcp_initialized and self.llm_service.use_mcp:
-            self._sync_initialize_mcp()
+        self.mcp_init_attempted: bool = False
+        self.mcp_init_lock = asyncio.Lock()
+        
+        # Don't initialize MCP at construction time - wait for first use
+        logger.info("VoiceProcessor initialized with MCP support (lazy initialization)")
 
     def _sync_initialize_mcp(self) -> None:
-        """Synchronously initialize MCP using a new event loop."""
+        """Synchronously initialize MCP in a thread-safe manner.
+        
+        This method handles the complexities of running async code
+        in an eventlet environment by using proper thread isolation.
+        """
         import asyncio
-        try:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(self._initialize_mcp())
-        except Exception as e:
-            logger.error(f"Failed to initialize MCP: {str(e)}")
-            # Don't fail construction, fall back to lazy init
+        import threading
+        
+        # Use a thread to isolate asyncio from eventlet
+        def init_in_thread():
+            try:
+                # Create a fresh event loop in this thread
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                
+                logger.info("Starting MCP initialization in isolated thread...")
+                loop.run_until_complete(self._initialize_mcp())
+                
+                if self.mcp_initialized:
+                    logger.info("MCP initialization completed successfully")
+                else:
+                    logger.warning("MCP initialization completed but not connected")
+                    
+            except Exception as e:
+                logger.error(f"Failed to initialize MCP in thread: {str(e)}", exc_info=True)
+                self.mcp_initialized = False
+            finally:
+                try:
+                    loop.close()
+                except:
+                    pass
+        
+        # Run initialization in a separate thread to avoid eventlet conflicts
+        init_thread = threading.Thread(target=init_in_thread, name="mcp-init")
+        init_thread.start()
+        init_thread.join(timeout=10)  # Wait up to 10 seconds
+        
+        if init_thread.is_alive():
+            logger.error("MCP initialization timed out after 10 seconds")
             self.mcp_initialized = False
-        finally:
-            loop.close()
 
     async def _initialize_mcp(self) -> None:
-        """Initialize MCP integration if enabled in configuration."""
+        """Initialize MCP integration if enabled in configuration.
+        
+        This method handles MCP initialization with proper error handling
+        and logging to diagnose initialization issues.
+        """
         try:
             # Check if already initialized
             if self.mcp_initialized:
+                logger.debug("MCP already initialized, skipping")
                 return
             
             # Check if MCP is enabled
@@ -121,37 +157,71 @@ class VoiceProcessor:
                 logger.info("MCP is not enabled in LLM service")
                 return
             
+            logger.info("Starting MCP initialization process...")
+            
             # Get MCP configuration
             mcp_config = MCPConfig()
+            logger.debug(f"MCP config loaded, default server: {mcp_config.default_server}")
             
             # Get default server configuration
             server_config = mcp_config.get_server_config()
             
             if not server_config:
-                logger.warning("No MCP server configuration found")
+                logger.warning("No MCP server configuration found in mcp_servers.json")
                 return
             
-            logger.info(f"Initializing MCP with server: {mcp_config.default_server}")
+            logger.info(f"Initializing MCP with server config: {server_config.get('type', 'unknown')} at {server_config.get('path', 'unknown')}")
             
             # Initialize MCP connection
             await self.llm_service.add_mcp_server(server_config)
+            logger.debug("MCP server added to LLM service")
             
             # Check MCP status
             status = self.llm_service.get_mcp_status()
+            logger.debug(f"MCP status after initialization: {status}")
             
             if status.get("connected"):
                 self.mcp_initialized = True
-                logger.info(f"MCP initialized successfully. Available tools: {status.get('capabilities', {}).get('tools', [])}")
+                tools = status.get('capabilities', {}).get('tools', [])
+                logger.info(f"MCP initialized successfully with {len(tools)} tools: {tools}")
             else:
-                logger.warning("MCP initialized but not connected")
+                logger.warning(f"MCP initialized but not connected. Status: {status}")
+                self.mcp_initialized = False
                 
         except Exception as e:
             logger.error(f"Error initializing MCP: {str(e)}", exc_info=True)
+            self.mcp_initialized = False
 
     async def _ensure_mcp_initialized(self) -> None:
-        """Ensure MCP is initialized before use (lazy initialization)."""
-        if not self.mcp_initialized and self.llm_service.use_mcp:
-            await self._initialize_mcp()
+        """Ensure MCP is initialized before use (lazy initialization).
+        
+        This method is thread-safe and will only attempt initialization once.
+        It handles the eventlet environment by using proper async context.
+        """
+        if self.mcp_initialized or not self.llm_service.use_mcp:
+            return
+            
+        # Use lock to ensure single initialization attempt
+        async with self.mcp_init_lock:
+            # Double-check after acquiring lock
+            if self.mcp_initialized or self.mcp_init_attempted:
+                return
+                
+            self.mcp_init_attempted = True
+            logger.info("Attempting lazy MCP initialization...")
+            
+            try:
+                # Try async initialization first
+                await self._initialize_mcp()
+                
+                if not self.mcp_initialized:
+                    # If async didn't work, try sync method
+                    logger.info("Async MCP init failed, trying sync method...")
+                    self._sync_initialize_mcp()
+                    
+            except Exception as e:
+                logger.error(f"Error during lazy MCP initialization: {str(e)}", exc_info=True)
+                self.mcp_initialized = False
     
     def process_audio(
         self,
@@ -562,6 +632,17 @@ class VoiceProcessor:
             # Remove from active set to prevent callbacks
             self.active_sessions.discard(session_id)
             logger.info(f"Cancelled processing for session {session_id}")
+    
+    def initialize_mcp_now(self) -> None:
+        """Manually trigger MCP initialization.
+        
+        This method can be called after the Flask app is fully initialized
+        to ensure MCP is ready before first use. It's particularly useful
+        in production environments where you want to pre-warm the MCP connection.
+        """
+        if not self.mcp_initialized and self.llm_service.use_mcp and not self.mcp_init_attempted:
+            logger.info("Manual MCP initialization requested")
+            self._sync_initialize_mcp()
     
     def get_processing_stats(self) -> Dict[str, Any]:
         """Get current processing statistics.
