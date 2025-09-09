@@ -266,15 +266,44 @@ class LLMService:
                 "system": [{"text": system_prompt}]
             }
 
+            # Build tools list
+            tools = []
+            
+            # Add custom disconnect tool for sleep detection
+            disconnect_tool = {
+                "toolSpec": {
+                    "name": "disconnect_for_sleep",
+                    "description": "Disconnect the session when the user indicates they want to sleep or go to bed. Use this when the user says things like '나 졸려', '나 이제 잘래', '잘게', 'I'm sleepy', 'I want to sleep', 'good night', etc.",
+                    "inputSchema": {
+                        "json": {
+                            "type": "object",
+                            "properties": {
+                                "reason": {
+                                    "type": "string",
+                                    "description": "The user's statement that indicated sleep intent"
+                                }
+                            },
+                            "required": ["reason"]
+                        }
+                    }
+                }
+            }
+            tools.append(disconnect_tool)
+            
             # Add MCP tools if available
             if self.use_mcp and self.mcp_integration and self.mcp_integration.is_connected:
-                tools = self.mcp_integration.convert_tools_to_bedrock_format()
-                if tools:
-                    request_params["toolConfig"] = {
-                        "tools": tools,
-                        "toolChoice": {"auto": {}}
-                    }
-                    logger.debug(f"Added {len(tools)} MCP tools to request")
+                mcp_tools = self.mcp_integration.convert_tools_to_bedrock_format()
+                if mcp_tools:
+                    tools.extend(mcp_tools)
+                    logger.debug(f"Added {len(mcp_tools)} MCP tools to request")
+            
+            # Add tools to request if any are available
+            if tools:
+                request_params["toolConfig"] = {
+                    "tools": tools,
+                    "toolChoice": {"auto": {}}
+                }
+                logger.debug(f"Added {len(tools)} total tools to request")
 
             # Check if tools were used and process them if needed
             for iteration in range(max_iterations):
@@ -309,19 +338,41 @@ class LLMService:
                 tool_input = tool_use["toolUse"]["input"]
                 tool_use_id = tool_use["toolUse"]["toolUseId"]
 
-                logger.info(f"Executing MCP tool \"{tool_name}\" with input: {tool_input}")
+                logger.info(f"Executing tool \"{tool_name}\" with input: {tool_input}")
 
                 try:
-                    # Execute tool via MCP
-                    result = await self.mcp_integration.execute_tool(tool_name, tool_input, session_data)
+                    # Handle custom disconnect tool
+                    if tool_name == "disconnect_for_sleep":
+                        reason = tool_input.get("reason", "User indicated sleep intent")
+                        logger.info(f"Sleep intent detected: {reason}")
+                        
+                        # Set flag in session data to trigger disconnect
+                        if session_data:
+                            session_data['trigger_disconnect'] = True
+                            session_data['disconnect_reason'] = 'sound'
+                            session_data['disconnect_message'] = reason
+                        
+                        # Return acknowledgment
+                        result = "OK, I understand you want to sleep. Have a good rest!"
+                        
+                        tool_results.append({
+                            "toolUseId": tool_use_id,
+                            "content": [{"text": result}]
+                        })
+                    
+                    # Execute MCP tools
+                    elif self.mcp_integration:
+                        result = await self.mcp_integration.execute_tool(tool_name, tool_input, session_data)
 
-                    logger.info(f"Tool \"{tool_name}\" executed successfully")
-                    logger.debug(f"Tool result: {result}")
+                        logger.info(f"Tool \"{tool_name}\" executed successfully")
+                        logger.debug(f"Tool result: {result}")
 
-                    tool_results.append({
-                        "toolUseId": tool_use_id,
-                        "content": [{"text": result}]
-                    })
+                        tool_results.append({
+                            "toolUseId": tool_use_id,
+                            "content": [{"text": result}]
+                        })
+                    else:
+                        raise ValueError(f"Unknown tool: {tool_name}")
 
                 except Exception as e:
                     logger.error(f"Tool execution failed: {str(e)}")

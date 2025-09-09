@@ -363,6 +363,20 @@ class VoiceProcessor:
             
             logger.info(f"LLM response complete: {response_text[:50]}...")
             
+            # Check if disconnect was triggered by the LLM tool call
+            if session_data and session_data.get('trigger_disconnect'):
+                reason = session_data.get('disconnect_reason', 'sound')
+                message = session_data.get('disconnect_message', 'User indicated sleep intent')
+                logger.info(f"[{session_id}] Disconnect triggered by LLM tool: {message}")
+                
+                # Import and trigger server disconnect
+                from .websocket_handlers import server_initiated_disconnect
+                server_initiated_disconnect(session_id, reason=reason, message=message)
+                
+                # Clean up and return early - no TTS, no sound
+                self.active_sessions.discard(session_id)
+                return
+            
             # Send complete response only once
             if self.on_llm_response:
                 self.on_llm_response(session_id, response_text)
@@ -529,6 +543,20 @@ class VoiceProcessor:
                 raise ValueError("Failed to generate LLM response")
             
             logger.info(f"LLM response complete: {response_text[:50]}...")
+            
+            # Check if disconnect was triggered by the LLM tool call
+            if session_data and session_data.get('trigger_disconnect'):
+                reason = session_data.get('disconnect_reason', 'sound')
+                message = session_data.get('disconnect_message', 'User indicated sleep intent')
+                logger.info(f"[{session_id}] Disconnect triggered by LLM tool: {message}")
+                
+                # Import and trigger server disconnect
+                from .websocket_handlers import server_initiated_disconnect
+                server_initiated_disconnect(session_id, reason=reason, message=message)
+                
+                # Clean up and return early - no TTS, no sound
+                self.active_sessions.discard(session_id)
+                return
             
             # Send complete response only once
             if self.on_llm_response:

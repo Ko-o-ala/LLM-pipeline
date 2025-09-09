@@ -99,7 +99,6 @@ class Config:
     
     # MCP (Model Context Protocol) Configuration
     MCP_ENABLED: bool = os.getenv('MCP_ENABLED', 'false').lower() == 'true'  # Enable MCP integration for tool use
-    MCP_CONFIG_FILE: Optional[str] = os.getenv('MCP_CONFIG_FILE', 'mcp_servers.json')  # MCP server configuration file
     MCP_DEFAULT_SERVER: Optional[str] = os.getenv('MCP_DEFAULT_SERVER')  # Default MCP server to use
     
     @classmethod

@@ -49,7 +49,7 @@ class MCPConfig:
         default_server: Name of default server to use
     """
     
-    def __init__(self, config_file: Optional[str] = None):
+    def __init__(self):
         """Initialize MCP configuration manager.
         
         Args:
