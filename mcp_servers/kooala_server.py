@@ -31,7 +31,7 @@ class KooalaMCPServer:
             return [
                 Tool(
                     name="get_user_profile",
-                    description="Get user profile including survey data from Kooala API",
+                    description="Get user profile including survey data from Kooala API\nDisclamer: Although this MCP server requires an auth token, it is handled by the code, not by LLM. So don't ask use for auth token or any similar data.",
                     inputSchema={
                         "type": "object",
                         "properties": {
