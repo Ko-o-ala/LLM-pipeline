@@ -4,40 +4,45 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a real-time voice assistant application that provides a WebSocket-based interface for voice conversations using:
+This is a real-time voice assistant application integrated with the Kooala sleep/health platform. It provides a WebSocket-based interface for voice conversations using:
 - OpenAI Whisper for speech-to-text (STT)
-- AWS Bedrock Claude for language processing (LLM)
+- AWS Bedrock Claude for language processing (LLM) with Kooala API tool integration
 - OpenAI TTS for text-to-speech
 - Flask-SocketIO for real-time WebSocket communication
+- JWT-based authentication via Kooala platform
 
 ## Key Architecture Components
 
 ### Voice Processing Pipeline
-The core flow is: `Audio Input → STT → LLM → TTS → Audio Output`
+The core flow is: `Audio Input → STT → LLM (with Kooala tools) → TTS → Audio Output`
 
-1. **WebSocket Handler** (`app/websocket_handlers.py`): Manages client connections and audio streaming
+1. **WebSocket Handler** (`app/websocket_handlers.py`): Manages client connections, authentication, and audio streaming
 2. **Audio Buffer** (`app/audio_buffer.py`): Accumulates audio chunks and detects speech boundaries
 3. **Voice Processor** (`app/voice_processor.py`): Orchestrates the STT → LLM → TTS pipeline
 4. **Speech Service** (`app/speech_service.py`): Handles OpenAI Whisper STT and TTS
-5. **LLM Service** (`app/llm_service.py`): Manages AWS Bedrock Claude interactions
-6. **Session Manager** (`app/session_manager.py`): Tracks user sessions and conversation history
-7. **Main Routes** (`app/main.py`): Health checks, configuration status, and test endpoints
+5. **LLM Service** (`app/llm_service.py`): Manages AWS Bedrock Claude interactions with integrated Kooala API tools
+6. **Kooala Service** (`app/kooala_service.py`): Direct async integration with Kooala API for sleep/health data
+7. **Auth Module** (`app/auth.py`): JWT token validation against Kooala authentication endpoint
+8. **Session Manager** (`app/session_manager.py`): Tracks user sessions and conversation history
+9. **Main Routes** (`app/main.py`): Health checks, configuration status, and test endpoints
 
 ### Client-Server Communication
 - Uses Socket.IO for bidirectional real-time communication
+- **Authentication Required**: Clients must provide JWT token on connection
 - Audio streams from client in base64-encoded chunks
 - Server processes complete utterances when silence is detected
 - Responses stream back as audio chunks
 - **Barge-in Support**: User can interrupt assistant speech by starting to speak, which immediately stops TTS streaming
 
 ### Client Implementations
-1. **Web Client** (`static/js/voice_client_streaming.js`): Full-featured web UI with settings panel
-2. **Embedded Client** (`everyting inside "client/" directory`):
+1. **Web Client** (`static/js/voice_client_streaming.js`): Full-featured web UI with settings panel and authentication
+2. **Embedded Client** (`client/` directory):
    - Automatic voice activity detection (VAD)
    - 3-second silence detection for automatic recording stop
    - No UI elements, console logging only
    - Special handling for 'sound' disconnect reason with custom hook support
    - Alert sound playback on sound-based disconnect
+   - JWT token-based authentication
 
 ## Development Commands
 
@@ -59,8 +64,8 @@ cp .env.example .env
 # Development mode (uses run.py entry point)
 uv run run.py
 
-# Production with gunicorn
-gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
+# Production with gunicorn (using threading instead of eventlet)
+uv run gunicorn --worker-class gthread --threads 10 --workers 1 --timeout 120 -b 0.0.0.0:5000 "app:create_app()"
 ```
 
 ## Important Configuration
@@ -74,6 +79,8 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 - `BEDROCK_MODEL_ID`: Claude model (default: us.anthropic.claude-sonnet-4-20250514-v1:0)
 - `BEDROCK_MAX_TOKENS`: Maximum response tokens (default: 1024)
 - `BEDROCK_TEMPERATURE`: LLM creativity 0.0-1.0 (default: 0.7)
+- `KOOALA_ENABLED`: Enable Kooala API integration (default: false)
+- `KOOALA_API_URL`: Kooala API base URL (default: https://kooala.tassoo.uk)
 - `REDIS_ENABLED` & `REDIS_URL`: Optional, for session persistence
 - `FLASK_ENV`: Set to `development` or `production`
 - `CORS_ORIGINS`: Allowed CORS origins
@@ -87,12 +94,12 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 - Sample rate: 16000 Hz (required by OpenAI)
 - Audio format: WebM from client, converted internally  
 - Silence detection: 1.5 seconds of silence triggers processing (configurable via SILENCE_DURATION)
-- Audio chunk size: 4096 bytes (configurable via AUDIO_CHUNK_SIZE)
+- Audio chunk size: 8192 bytes
 
 ## WebSocket Events
 
 ### Client → Server
-- `connect`: Establish connection
+- `connect`: Establish connection (requires JWT token in auth parameter, "?jwt=...")
 - `disconnect`: Clean up on disconnection
 - `audio_stream`: Stream audio chunks (includes `isFirstChunk` flag for barge-in detection)
 - `stop_recording`: Force process remaining audio
@@ -100,11 +107,9 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 - `get_conversation_history`: Retrieve chat history
 - `clear_conversation`: Clear chat history
 - `restore_session`: Restore previous session
-- `interrupt_assistant`: Interrupt TTS streaming for user barge-in
-- `test_binary`: Test binary data transmission (debug)
 
 ### Server → Client
-- `connected`: Connection acknowledgment with config
+- `connected`: Connection acknowledgment with config and user data
 - `transcription`: STT result
 - `assistant_response`: LLM text response
 - `audio_response`: TTS audio chunks (MP3 format)
@@ -116,41 +121,47 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 - `session_restored`: Session restoration status
 - `recording_stopped`: Recording stop acknowledgment with stats
 - `server_disconnect`: Server-initiated disconnect with reason
-- `test_response`: Binary test responses (debug)
-- `ping_flush`: Connection flush ping (internal)
 
 ## Session Management
-- Sessions are identified by Socket.IO session ID
+- Sessions are identified by Socket.IO session ID with JWT authentication
+- User data from Kooala (including sleep data) is loaded on authentication
 - Conversation history is maintained per session
 - Rate limiting: 1,800 audio submissions per minute per session
 - Automatic session cleanup on disconnect
 - Optional session restoration across reconnections
 
 ## Testing Considerations
-- Mock external services (OpenAI, AWS Bedrock) in tests
+- Mock external services (OpenAI, AWS Bedrock, Kooala) in tests
 - Use `socketio.test_client()` for WebSocket testing
 - Test audio buffer behavior with various chunk sizes
 - Verify rate limiting and error handling
+- Test JWT authentication flow
 
-## MCP Integration
+## Kooala API Integration
 
-This application now supports Model Context Protocol (MCP) for enhanced LLM capabilities:
+The application integrates with the Kooala sleep/health platform to provide personalized assistance:
 
-### Key MCP Components
-- **MCPIntegration** (`app/mcp_integration.py`): Core MCP client implementation
-- **Enhanced LLMService**: Integrates MCP tools via AWS Bedrock Converse API
-- **MCPConfig** (`app/mcp_config.py`): Server configuration management
-- **Test Server** (`mcp_servers/test_server.py`): Sample MCP server
+### Key Features
+- **Authentication**: JWT token validation via Kooala auth endpoint
+- **User Data**: Automatic loading of user profile and sleep data on connection
+- **API Tools**: LLM can access Kooala API endpoints for:
+  - Sleep quality analysis
+  - Sleep goal management
+  - Wakeup time recommendations
+  - Sleep statistics and insights
+  - Smart alarm configuration
 
-### MCP Configuration
+### Tool Functions Available to LLM
+The LLM has access to various Kooala API functions through AWS Bedrock's tool use capability:
+- `get_sleep_quality`: Analyze sleep patterns and quality
+- `get_sleep_goals`: Retrieve user's sleep goals
+- `get_optimal_wakeup`: Calculate optimal wake times
+- `get_sleep_stats`: Get detailed sleep statistics
+- `set_alarm`: Configure smart alarms
+
+### Configuration
+Enable Kooala integration by setting:
 ```env
-MCP_ENABLED=true
-MCP_CONFIG_FILE=mcp_servers.json
+KOOALA_ENABLED=true
+KOOALA_API_URL=https://kooala.tassoo.uk
 ```
-
-### Testing MCP
-```bash
-uv run test_mcp_integration.py
-```
-
-See `MCP_INTEGRATION.md` for detailed documentation.
