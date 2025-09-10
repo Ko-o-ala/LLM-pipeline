@@ -343,15 +343,29 @@ def server_initiated_disconnect(session_id: str, reason: str = "server_shutdown"
         def delayed_disconnect():
             time.sleep(3)  # Give client 3 seconds to receive and process
             try:
-                # Check if session still exists before disconnecting
+                # Check if client is still connected at Socket.IO level
+                # Use socketio.server.manager to check connection status
                 if session_id in session_manager.sessions:
-                    socketio.server.disconnect(session_id, namespace='/')
-                    session_manager.remove_session(session_id)
-                    logger.info(f"[{session_id}] Forcefully disconnected after delay")
+                    # Try to check if the session is still active in socketio
+                    try:
+                        # Check if the session ID exists in the server's session list
+                        if socketio.server.manager.get_participants(namespace='/', room=session_id):
+                            socketio.server.disconnect(session_id, namespace='/')
+                            logger.info(f"[{session_id}] Forcefully disconnected after delay")
+                        else:
+                            logger.debug(f"[{session_id}] Client already disconnected from Socket.IO")
+                    except KeyError:
+                        # Session doesn't exist in Socket.IO anymore
+                        logger.debug(f"[{session_id}] Session not found in Socket.IO, already disconnected")
+                    
+                    # Always try to clean up session manager
+                    if session_id in session_manager.sessions:
+                        session_manager.remove_session(session_id)
                 else:
-                    logger.debug(f"[{session_id}] Session already disconnected, skipping forced disconnect")
+                    logger.debug(f"[{session_id}] Session already removed from manager")
             except Exception as e:
-                logger.error(f"[{session_id}] Error in delayed disconnect: {str(e)}")
+                # Log but don't raise - this is cleanup code
+                logger.debug(f"[{session_id}] Expected error during delayed disconnect (client likely already gone): {str(e)}")
 
         # Start the delayed disconnect in background
         socketio.start_background_task(delayed_disconnect)
