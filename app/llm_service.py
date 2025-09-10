@@ -174,8 +174,8 @@ class LLMService:
             return
             
         try:
-            # Ensure aiohttp session is created
-            await self.kooala_service.ensure_session()
+            # No longer need to ensure session - sessions are created per request
+            # Just verify the service is ready
             logger.info("Kooala service initialized and ready")
             
         except Exception as e:
@@ -333,7 +333,7 @@ class LLMService:
                     # Execute Kooala tools
                     elif self.kooala_service:
                         # Get auth token from session data if available
-                        auth_token = session_data.get('auth_token') if session_data else None
+                        auth_token = session_data.get('jwt_token') if session_data else None
                         
                         # Add auth token to tool input if not already present
                         if auth_token and 'auth_token' not in tool_input:

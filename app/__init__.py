@@ -62,6 +62,7 @@ def setup_logging():
     logging.getLogger('requests').setLevel(logging.WARNING)
     logging.getLogger('engineio').setLevel(logging.WARNING)
     logging.getLogger('engineio.server').setLevel(logging.WARNING)
+    logging.getLogger('socketio.server').setLevel(logging.WARNING)
     logging.getLogger('openai').setLevel(logging.WARNING)
 
     logging.getLogger('botocore').setLevel(logging.INFO)
@@ -109,7 +110,7 @@ def create_app(config_name='default'):
     CORS(app, origins=app.config['CORS_ORIGINS'])
     socketio.init_app(app,
                       cors_allowed_origins=cors_origins,
-                      async_mode='eventlet',
+                      async_mode='threading',
                       max_http_buffer_size=app.config['MAX_CONTENT_LENGTH'],
                       ping_timeout=60,
                       ping_interval=25,

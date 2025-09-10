@@ -29,37 +29,23 @@ class KooalaService:
             base_url: Base URL for Kooala API
         """
         self.base_url = base_url
-        self.session: Optional[aiohttp.ClientSession] = None
+        # Note: We don't store a session anymore - create new for each request
+        # This ensures thread safety with asyncio.run() in threading mode
         
     async def __aenter__(self):
         """Async context manager entry."""
-        self.session = aiohttp.ClientSession()
+        # No longer needed - sessions are created per request
         return self
         
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """Async context manager exit."""
-        if self.session:
-            await self.session.close()
-            
-    async def ensure_session(self):
-        """Ensure aiohttp session exists."""
-        if not self.session:
-            self.session = aiohttp.ClientSession()
+        # No longer needed - sessions are created per request
+        pass
             
     async def close(self):
-        """Close the aiohttp session."""
-        if self.session:
-            await self.session.close()
-            self.session = None
-    
-    def __del__(self):
-        """Cleanup on deletion."""
-        if self.session and not self.session.closed:
-            try:
-                asyncio.create_task(self.session.close())
-            except RuntimeError:
-                # Event loop might be closed
-                pass
+        """Close method for compatibility - no longer needed."""
+        # Sessions are created and closed per request now
+        pass
     
     async def _make_request(
         self, 
@@ -69,6 +55,9 @@ class KooalaService:
         data: Optional[Dict] = None
     ) -> Dict[str, Any]:
         """Make async HTTP request to Kooala API.
+        
+        Creates a new session for each request to ensure thread safety
+        with asyncio.run() in threading mode.
         
         Args:
             method: HTTP method (GET, POST, etc.)
@@ -82,29 +71,29 @@ class KooalaService:
         Raises:
             Exception: On API errors
         """
-        await self.ensure_session()
-        
-        headers = {"Content-Type": "application/json"}
-        if auth_token:
-            headers["Authorization"] = f"Bearer {auth_token}"
-            
-        url = f"{self.base_url}{endpoint}"
-
-        logger.debug(f"Making {method} request to {url} with headers {headers} and data {data}")
-        
-        try:
-            if method.upper() == "GET":
-                async with self.session.get(url, headers=headers) as response:
-                    return await self._handle_response(response)
-            elif method.upper() == "POST":
-                async with self.session.post(url, headers=headers, json=data) as response:
-                    return await self._handle_response(response)
-            else:
-                raise ValueError(f"Unsupported HTTP method: {method}")
+        # Create a new session for this request to avoid event loop issues
+        async with aiohttp.ClientSession() as session:
+            headers = {"Content-Type": "application/json"}
+            if auth_token:
+                headers["Authorization"] = f"Bearer {auth_token}"
                 
-        except aiohttp.ClientError as e:
-            logger.error(f"HTTP request failed: {e}")
-            raise Exception(f"API request failed: {str(e)}")
+            url = f"{self.base_url}{endpoint}"
+
+            logger.debug(f"Making {method} request to {url} with headers {headers} and data {data}")
+            
+            try:
+                if method.upper() == "GET":
+                    async with session.get(url, headers=headers) as response:
+                        return await self._handle_response(response)
+                elif method.upper() == "POST":
+                    async with session.post(url, headers=headers, json=data) as response:
+                        return await self._handle_response(response)
+                else:
+                    raise ValueError(f"Unsupported HTTP method: {method}")
+                    
+            except aiohttp.ClientError as e:
+                logger.error(f"HTTP request failed: {e}")
+                raise Exception(f"API request failed: {str(e)}")
             
     async def _handle_response(self, response: aiohttp.ClientResponse) -> Dict[str, Any]:
         """Handle HTTP response and parse data.

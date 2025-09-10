@@ -343,9 +343,13 @@ def server_initiated_disconnect(session_id: str, reason: str = "server_shutdown"
         def delayed_disconnect():
             time.sleep(3)  # Give client 3 seconds to receive and process
             try:
-                socketio.server.disconnect(session_id, namespace='/')
-                session_manager.remove_session(session_id)
-                logger.info(f"[{session_id}] Forcefully disconnected after delay")
+                # Check if session still exists before disconnecting
+                if session_id in session_manager.sessions:
+                    socketio.server.disconnect(session_id, namespace='/')
+                    session_manager.remove_session(session_id)
+                    logger.info(f"[{session_id}] Forcefully disconnected after delay")
+                else:
+                    logger.debug(f"[{session_id}] Session already disconnected, skipping forced disconnect")
             except Exception as e:
                 logger.error(f"[{session_id}] Error in delayed disconnect: {str(e)}")
 

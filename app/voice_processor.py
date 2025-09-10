@@ -189,24 +189,21 @@ class VoiceProcessor:
         session_id: str,
         language: Optional[str] = None
     ) -> None:
-        """Wrapper to run async processing in eventlet environment.
+        """Wrapper to run async processing in threading environment.
         
-        This wrapper creates a new event loop for the async processing
-        since eventlet doesn't natively support asyncio.
+        This wrapper uses asyncio.run() which properly manages the event loop
+        lifecycle in a thread-safe manner.
         """
         import asyncio
         try:
-            # Create new event loop for this thread
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            
-            # Run the async processing
-            loop.run_until_complete(
+            # Use asyncio.run() which creates and properly closes an event loop
+            asyncio.run(
                 self._process_audio_async(audio_data, session_id, language)
             )
-        finally:
-            # Clean up the loop
-            loop.close()
+        except Exception as e:
+            logger.error(f"Error in async wrapper: {e}", exc_info=True)
+            if self.on_error:
+                self.on_error(session_id, str(e))
 
 
     async def _process_audio_async(
@@ -404,20 +401,17 @@ class VoiceProcessor:
         text: str,
         session_id: str
     ) -> None:
-        """Wrapper to run async text processing in eventlet environment."""
+        """Wrapper to run async text processing in threading environment."""
         import asyncio
         try:
-            # Create new event loop for this thread
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            
-            # Run the async processing
-            loop.run_until_complete(
+            # Use asyncio.run() which creates and properly closes an event loop
+            asyncio.run(
                 self._process_text_async(text, session_id)
             )
-        finally:
-            # Clean up the loop
-            loop.close()
+        except Exception as e:
+            logger.error(f"Error in text async wrapper: {e}", exc_info=True)
+            if self.on_error:
+                self.on_error(session_id, str(e))
     
     async def _process_text_async(
         self,

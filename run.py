@@ -37,7 +37,8 @@ def main():
             port=port,
             debug=debug,
             use_reloader=debug,
-            log_output=True
+            log_output=True,
+            allow_unsafe_werkzeug=True  # For development only
         )
     except KeyboardInterrupt:
         logger.info("Server shutdown requested")
