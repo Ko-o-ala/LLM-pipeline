@@ -177,12 +177,25 @@ def handle_connect() -> None:
     session_id: str = request.sid
     client_ip: str = request.environ.get('REMOTE_ADDR', 'unknown')
     user_agent: str = request.environ.get('HTTP_USER_AGENT', 'unknown')
-    jwt_token: str = request.args.get('jwt', "")
+    
+    # Try to get JWT from Authorization header first, then fall back to query params
+    jwt_token: str = ""
+    auth_header = request.headers.get('Authorization', '')
+    logger.debug(f"[{session_id}] Authorization header: '{auth_header}'")
+    logger.debug(f"[{session_id}] All headers: {dict(request.headers)}")
+    if auth_header.startswith('Bearer '):
+        jwt_token = auth_header[7:]  # Remove 'Bearer ' prefix
+        logger.info(f"[{session_id}] JWT token extracted from Authorization header")
+    else:
+        # Fall back to query parameter for backward compatibility
+        jwt_token = request.args.get('jwt', "")
+        if jwt_token:
+            logger.info(f"[{session_id}] JWT token extracted from query parameter (legacy)")
     
     # Check if client provided a previous session ID for restoration
     previous_session_id: Optional[str] = request.args.get('sessionId')
     
-    logger.info(f"Client connecting - ID: {session_id}, IP: {client_ip}, Previous: {previous_session_id}, JWT: \"{jwt_token}\"")
+    logger.info(f"Client connecting - ID: {session_id}, IP: {client_ip}, Previous: {previous_session_id}, JWT provided: {bool(jwt_token)}")
     logger.debug(f"User-Agent: {user_agent}")
     
     # Validate JWT token format first
