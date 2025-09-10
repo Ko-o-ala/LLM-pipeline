@@ -191,7 +191,7 @@ class LLMService:
         temperature: Optional[float] = None,
         system_prompt: Optional[str] = None,
         session_data: Optional[Dict] = None,
-        max_iterations: int = 5
+        max_iterations: int = 100
     ) -> Optional[str]:
         """Generate response with Kooala tool support via Bedrock Converse API.
 
@@ -274,6 +274,8 @@ class LLMService:
                     "toolChoice": {"auto": {}}
                 }
                 logger.debug(f"Added {len(tools)} total tools to request")
+
+            response = None
 
             # Check if tools were used and process them if needed
             for iteration in range(max_iterations):
