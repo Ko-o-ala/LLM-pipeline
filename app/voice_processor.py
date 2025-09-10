@@ -33,12 +33,8 @@ Thread Safety:
     compatibility with eventlet's cooperative threading model.
 """
 
-import asyncio
 import logging
-import threading
-from typing import Optional, List, Dict, Any, Callable, Set
-from concurrent.futures import ThreadPoolExecutor
-from flask import current_app
+from typing import Optional, Dict, Any, Callable, Set
 
 from .speech_service import SpeechService
 from .llm_service import LLMService

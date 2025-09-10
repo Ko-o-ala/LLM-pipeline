@@ -32,10 +32,10 @@ Models:
 
 import json
 import logging
-import asyncio
 import os
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 from flask import current_app
 from dotenv import load_dotenv
@@ -74,7 +74,6 @@ class LLMService:
             use_kooala: Enable Kooala integration (default: from config/env)
         """
         self.bedrock_client: Optional[boto3.session.Session.client] = None
-        self.bedrock_runtime: Optional[boto3.session.Session.client] = None
         self.kooala_service: Optional[KooalaService] = None
         
         # Determine if Kooala should be used
@@ -127,15 +126,18 @@ class LLMService:
             
             if aws_access_key and aws_secret_key:
                 # Create Bedrock runtime client
+                config = Config(
+                    region_name=llm_aws_region,
+                    read_timeout=7,  # Reduce from default
+                    retries={
+                        'max_attempts': 3,  # Reduce from 5
+                        'mode': 'adaptive'  # Better than legacy
+                    }
+                )
+
                 self.bedrock_runtime = boto3.client(
                     service_name='bedrock-runtime',
-                    region_name=llm_aws_region
-                )
-                
-                # Create Bedrock client for model info
-                self.bedrock_client = boto3.client(
-                    service_name='bedrock',
-                    region_name=llm_aws_region
+                    config=config
                 )
                 
                 logger.info(f"AWS Bedrock client initialized for region: {llm_aws_region}")
@@ -145,8 +147,7 @@ class LLMService:
         except Exception as e:
             logger.error(f"Failed to initialize Bedrock client: {str(e)}")
             self.bedrock_runtime = None
-            self.bedrock_client = None
-    
+
     def _get_config_value(self, key: str, default: str = None) -> Optional[str]:
         """Get configuration value from Flask config or environment.
         
@@ -223,7 +224,7 @@ class LLMService:
 
             # Prepare system prompt
             if not system_prompt:
-                system_prompt = self._get_default_system_prompt()
+                system_prompt = self._get_default_system_prompt(session_data)
 
             # Build request parameters
             request_params = {
@@ -283,6 +284,9 @@ class LLMService:
                 logger.debug(f"Converse request params: {json.dumps(request_params)}")
 
                 response = self.bedrock_runtime.converse(**request_params)
+
+                if response['ResponseMetadata']['RetryAttempts'] > 0:
+                    logger.warning(f"Bedrock Converse API had {response['ResponseMetadata']['RetryAttempts']} retry attempts")
 
                 logger.debug(f"Converse response: {json.dumps(response)}")
 
@@ -431,7 +435,7 @@ class LLMService:
         
         return messages
 
-    def _get_default_system_prompt(self) -> str:
+    def _get_default_system_prompt(self, session_data: Optional[Dict] = None) -> str:
         """Get default system prompt optimized for voice interaction.
         
         Reads the system prompt from system_prompt.txt file in the project root.
@@ -440,15 +444,19 @@ class LLMService:
         Returns:
             str: System prompt for voice assistant behavior
         """
+
+        # logger.debug("Loading default system prompt with session data: " + json.dumps(session_data))
         try:
             # Get the project root directory (parent of app directory)
             current_dir = os.path.dirname(os.path.abspath(__file__))
             project_root = os.path.dirname(current_dir)
             prompt_file_path = os.path.join(project_root, 'system_prompt.txt')
+
+            display_name = session_data.get("auth_data").get('user').get('name')
             
             # Read system prompt from file
             with open(prompt_file_path, 'r', encoding='utf-8') as f:
-                return f.read().strip()
+                return f.read().strip().format(display_name=display_name)
         except Exception as e:
             logger.warning(f"Failed to read system prompt from file: {str(e)}")
             # Fallback to hardcoded prompt

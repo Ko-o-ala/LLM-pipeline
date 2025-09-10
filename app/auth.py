@@ -148,8 +148,6 @@ def validate_jwt_token(jwt_token: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
                         'compression_info': compression_info,
                         'validated_at': datetime.now().isoformat()
                     }
-
-                    result_dataset.get('user').get('recentResult').pop('recommended_sounds', None) if result_dataset.get('user').get('recentResult') else None
                     
                     return True, result_dataset
                 else:

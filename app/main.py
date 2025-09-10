@@ -1,6 +1,5 @@
-import os
 import logging
-from flask import Blueprint, render_template, jsonify, current_app, request
+from flask import Blueprint, render_template, jsonify, current_app
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
