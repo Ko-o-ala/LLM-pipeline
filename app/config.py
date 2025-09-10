@@ -97,9 +97,9 @@ class Config:
     # CORS Configuration
     CORS_ORIGINS: List[str] = os.getenv('CORS_ORIGINS', '*').split(',')  # Allowed CORS origins (comma-separated)
     
-    # MCP (Model Context Protocol) Configuration
-    MCP_ENABLED: bool = os.getenv('MCP_ENABLED', 'false').lower() == 'true'  # Enable MCP integration for tool use
-    MCP_DEFAULT_SERVER: Optional[str] = os.getenv('MCP_DEFAULT_SERVER')  # Default MCP server to use
+    # Kooala API Configuration
+    KOOALA_ENABLED: bool = os.getenv('KOOALA_ENABLED', 'false').lower() == 'true'  # Enable Kooala integration
+    KOOALA_API_URL: str = os.getenv('KOOALA_API_URL', 'https://kooala.tassoo.uk')  # Kooala API base URL
     
     @classmethod
     def validate(cls) -> bool:

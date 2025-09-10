@@ -39,7 +39,7 @@ import boto3
 from botocore.exceptions import ClientError
 from flask import current_app
 from dotenv import load_dotenv
-from app.mcp_integration import MCPIntegration
+from app.kooala_service import KooalaService
 
 # Load environment variables
 load_dotenv()
@@ -64,29 +64,29 @@ class LLMService:
         bedrock_runtime: AWS Bedrock runtime client for inference
     """
     
-    def __init__(self, use_mcp: bool = None) -> None:
+    def __init__(self, use_kooala: bool = None) -> None:
         """Initialize LLM service with AWS Bedrock clients.
         
         Attempts to initialize AWS Bedrock clients using credentials from
         Flask configuration or environment variables.
         
         Args:
-            use_mcp: Enable MCP integration (default: from config/env)
+            use_kooala: Enable Kooala integration (default: from config/env)
         """
         self.bedrock_client: Optional[boto3.session.Session.client] = None
         self.bedrock_runtime: Optional[boto3.session.Session.client] = None
-        self.mcp_integration: Optional[MCPIntegration] = None
+        self.kooala_service: Optional[KooalaService] = None
         
-        # Determine if MCP should be used
-        if use_mcp is None:
-            use_mcp = self._get_config_value('MCP_ENABLED', 'false').lower() == 'true'
-        self.use_mcp = use_mcp
+        # Determine if Kooala should be used
+        if use_kooala is None:
+            use_kooala = self._get_config_value('KOOALA_ENABLED', 'false').lower() == 'true'
+        self.use_kooala = use_kooala
         
         self._init_bedrock()
         
-        # Initialize MCP if enabled
-        if self.use_mcp:
-            self.mcp_integration = MCPIntegration()
+        # Initialize Kooala service if enabled
+        if self.use_kooala:
+            self.kooala_service = KooalaService()
     
     def _init_bedrock(self) -> None:
         """Initialize AWS Bedrock clients for model access.
@@ -163,54 +163,24 @@ class LLMService:
                 return value
         return os.getenv(key, default)
 
-    async def add_mcp_server(self, server_config: Dict[str, Any]) -> None:
-        """Initialize MCP integration with server configuration.
+    async def initialize_kooala(self) -> None:
+        """Initialize Kooala service if enabled.
         
-        This method intelligently handles being called from different event loop contexts.
-        If called from a temporary event loop (like during initialization), it uses
-        the sync version to ensure the connection happens in the MCP's persistent loop.
-        
-        Args:
-            server_config: Configuration for MCP server connection
-                - type: 'stdio' or 'sse'
-                - path: Path to server script (for stdio)
-                - url: Server URL (for sse)
-                - args: Optional arguments (for stdio)
-                - env: Optional environment variables (for stdio)
-                - headers: Optional headers (for sse)
+        This method ensures the Kooala service is ready for use.
+        Since Kooala service uses aiohttp, it can be initialized asynchronously.
         """
-        if not self.use_mcp or not self.mcp_integration:
-            logger.warning("MCP is not enabled")
+        if not self.use_kooala:
+            logger.info("Kooala integration is not enabled")
             return
             
-        server_type = server_config.get('type', 'stdio')
-        
         try:
-            # Always use sync version to ensure connection in persistent loop
-            # This avoids issues with temporary event loops during initialization
-            logger.debug("Using sync connection method for MCP server to ensure persistent event loop")
-            
-            if server_type == 'stdio':
-                self.mcp_integration.connect_to_stdio_server_sync(
-                    server_config['path'],
-                    args=server_config.get('args'),
-                    env=server_config.get('env')
-                )
-            elif server_type == 'sse':
-                # For now, SSE still uses async - add sync version if needed
-                logger.warning("SSE connection using async method - may have event loop issues")
-                await self.mcp_integration.connect_to_sse_server(
-                    server_config['url'],
-                    headers=server_config.get('headers')
-                )
-            else:
-                raise ValueError(f"Unsupported MCP server type: {server_type}")
-                
-            logger.info(f"MCP initialized with {server_type} server")
+            # Ensure aiohttp session is created
+            await self.kooala_service.ensure_session()
+            logger.info("Kooala service initialized and ready")
             
         except Exception as e:
-            logger.error(f"Failed to initialize MCP: {str(e)}", exc_info=True)
-            self.use_mcp = False
+            logger.error(f"Failed to initialize Kooala: {str(e)}", exc_info=True)
+            self.use_kooala = False
 
 
     async def generate_response(
@@ -223,10 +193,10 @@ class LLMService:
         session_data: Optional[Dict] = None,
         max_iterations: int = 5
     ) -> Optional[str]:
-        """Generate response with MCP tool support via Bedrock Converse API.
+        """Generate response with Kooala tool support via Bedrock Converse API.
 
         Uses AWS Bedrock's Converse API with tool calling capabilities to
-        integrate MCP tools into the response generation process.
+        integrate Kooala API tools into the response generation process.
 
         Args:
             prompt: The user's input text to respond to
@@ -240,7 +210,7 @@ class LLMService:
 
         Note:
             While this method is async, the underlying Bedrock API is synchronous.
-            Both MCP and non-MCP responses use the invoke API for consistency.
+            The Bedrock API itself is synchronous but this method is async for Kooala calls.
         """
         try:
             # Get configuration
@@ -290,12 +260,12 @@ class LLMService:
             }
             tools.append(disconnect_tool)
             
-            # Add MCP tools if available
-            if self.use_mcp and self.mcp_integration and self.mcp_integration.is_connected:
-                mcp_tools = self.mcp_integration.convert_tools_to_bedrock_format()
-                if mcp_tools:
-                    tools.extend(mcp_tools)
-                    logger.debug(f"Added {len(mcp_tools)} MCP tools to request")
+            # Add Kooala tools if available
+            if self.use_kooala and self.kooala_service:
+                kooala_tools = self.kooala_service.get_available_tools()
+                if kooala_tools:
+                    tools.extend(kooala_tools)
+                    logger.debug(f"Added {len(kooala_tools)} Kooala tools to request")
             
             # Add tools to request if any are available
             if tools:
@@ -353,16 +323,23 @@ class LLMService:
                             session_data['disconnect_message'] = reason
                         
                         # Return acknowledgment
-                        result = "OK, I understand you want to sleep. Have a good rest!"
+                        result = "졸리시군요. 편안한 밤 되세요!"
                         
                         tool_results.append({
                             "toolUseId": tool_use_id,
                             "content": [{"text": result}]
                         })
                     
-                    # Execute MCP tools
-                    elif self.mcp_integration:
-                        result = await self.mcp_integration.execute_tool(tool_name, tool_input, session_data)
+                    # Execute Kooala tools
+                    elif self.kooala_service:
+                        # Get auth token from session data if available
+                        auth_token = session_data.get('auth_token') if session_data else None
+                        
+                        # Add auth token to tool input if not already present
+                        if auth_token and 'auth_token' not in tool_input:
+                            tool_input['auth_token'] = auth_token
+                            
+                        result = await self.kooala_service.execute_tool(tool_name, tool_input)
 
                         logger.info(f"Tool \"{tool_name}\" executed successfully")
                         logger.debug(f"Tool result: {result}")
@@ -412,7 +389,7 @@ class LLMService:
             return None
 
         except Exception as e:
-            logger.error(f"Failed to generate response with MCP: {str(e)}")
+            logger.error(f"Failed to generate response: {str(e)}")
             return None
 
     def _prepare_converse_messages(self, prompt: str, conversation_history: Optional[List[Dict[str, str]]]) -> List[Dict[str, Any]]:
@@ -483,26 +460,26 @@ class LLMService:
 Remember that the user is speaking to you and will hear your response, so make it sound natural and conversational."""
     
     async def cleanup(self) -> None:
-        """Clean up resources including MCP connections."""
-        if self.mcp_integration:
-            await self.mcp_integration.cleanup()
-            self.mcp_integration = None
+        """Clean up resources including Kooala connections."""
+        if self.kooala_service:
+            await self.kooala_service.close()
+            self.kooala_service = None
     
-    def get_mcp_status(self) -> Dict[str, Any]:
-        """Get current MCP integration status.
+    def get_kooala_status(self) -> Dict[str, Any]:
+        """Get current Kooala integration status.
         
         Returns:
-            Dict: MCP status and capabilities
+            Dict: Kooala status and available tools
         """
-        if not self.use_mcp or not self.mcp_integration:
-            return {"enabled": False, "reason": "MCP not enabled"}
+        if not self.use_kooala or not self.kooala_service:
+            return {"enabled": False, "reason": "Kooala not enabled"}
         
-        if not self.mcp_integration.is_connected:
-            return {"enabled": True, "connected": False}
+        tools = self.kooala_service.get_available_tools()
         
         return {
             "enabled": True,
             "connected": True,
-            "capabilities": self.mcp_integration.get_capabilities_summary()
+            "available_tools": len(tools),
+            "tool_names": [tool["toolSpec"]["name"] for tool in tools]
         }
 

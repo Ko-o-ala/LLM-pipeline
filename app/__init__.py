@@ -40,7 +40,7 @@ def setup_logging():
         'app.voice_processor',
         'app.speech_service',
         'app.llm_service',
-        'app.mcp_service',
+        'app.kooala_service',
         'socketio',
         'engineio',
         'werkzeug',
@@ -58,11 +58,20 @@ def setup_logging():
     
     # Reduce noise from external libraries
     logging.getLogger('urllib3').setLevel(logging.WARNING)
+    logging.getLogger('httpcore').setLevel(logging.WARNING)
     logging.getLogger('requests').setLevel(logging.WARNING)
     logging.getLogger('engineio').setLevel(logging.WARNING)
     logging.getLogger('engineio.server').setLevel(logging.WARNING)
+    logging.getLogger('openai').setLevel(logging.WARNING)
+
     logging.getLogger('botocore').setLevel(logging.INFO)
     logging.getLogger('boto3').setLevel(logging.INFO)
+
+    logging.getLogger('app.speech_service').setLevel(logging.INFO)
+    logging.getLogger('app.voice_processor').setLevel(logging.INFO)
+    logging.getLogger('app.websocket_handlers').setLevel(logging.INFO)
+
+
 
 setup_logging()
 

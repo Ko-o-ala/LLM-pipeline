@@ -43,7 +43,6 @@ from flask import current_app
 from .speech_service import SpeechService
 from .llm_service import LLMService
 from .session_manager import SessionManager
-from .mcp_config import MCPConfig
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +77,7 @@ class VoiceProcessor:
                            conversation history will not be persisted.
         """
         self.speech_service: SpeechService = SpeechService()
-        self.llm_service: LLMService = LLMService(use_mcp=True)
+        self.llm_service: LLMService = LLMService(use_kooala=True)
         self.session_manager: Optional[SessionManager] = session_manager
 
         # Callback functions for pipeline stages
@@ -90,138 +89,61 @@ class VoiceProcessor:
         # Track active processing sessions
         self.active_sessions: Set[str] = set()
 
-        # Track MCP initialization status
-        self.mcp_initialized: bool = False
-        self.mcp_init_attempted: bool = False
-        self.mcp_init_lock = asyncio.Lock()
+        # Track Kooala initialization status
+        self.kooala_initialized: bool = False
+        
+        logger.info("VoiceProcessor initialized with Kooala support")
 
-        # Don't initialize MCP at construction time - wait for first use
-        logger.info("VoiceProcessor initialized with MCP support (lazy initialization)")
-
-    def _sync_initialize_mcp(self) -> None:
-        """Synchronously initialize MCP in a thread-safe manner.
-
-        This method handles the complexities of running async code
-        in an eventlet environment by using proper thread isolation.
-        """
-        import asyncio
-        import threading
-
-        # Use a thread to isolate asyncio from eventlet
-        def init_in_thread():
-            try:
-                # Create a fresh event loop in this thread
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-
-                logger.info("Starting MCP initialization in isolated thread...")
-                loop.run_until_complete(self._initialize_mcp())
-
-                if self.mcp_initialized:
-                    logger.info("MCP initialization completed successfully")
-                else:
-                    logger.warning("MCP initialization completed but not connected")
-
-            except Exception as e:
-                logger.error(f"Failed to initialize MCP in thread: {str(e)}", exc_info=True)
-                self.mcp_initialized = False
-            finally:
-                try:
-                    loop.close()
-                except:
-                    pass
-
-        # Run initialization in a separate thread to avoid eventlet conflicts
-        init_thread = threading.Thread(target=init_in_thread, name="mcp-init")
-        init_thread.start()
-        init_thread.join(timeout=10)  # Wait up to 10 seconds
-
-        if init_thread.is_alive():
-            logger.error("MCP initialization timed out after 10 seconds")
-            self.mcp_initialized = False
-
-    async def _initialize_mcp(self) -> None:
-        """Initialize MCP integration if enabled in configuration.
-
-        This method handles MCP initialization with proper error handling
-        and logging to diagnose initialization issues.
+    async def _initialize_kooala(self) -> None:
+        """Initialize Kooala integration if enabled.
+        
+        This method ensures Kooala service is ready for use.
         """
         try:
-            # Check if already initialized
-            if self.mcp_initialized:
-                logger.debug("MCP already initialized, skipping")
+            if self.kooala_initialized:
+                logger.debug("Kooala already initialized, skipping")
                 return
-
-            # Check if MCP is enabled
-            if not self.llm_service.use_mcp:
-                logger.info("MCP is not enabled in LLM service")
+                
+            # Check if Kooala is enabled
+            if not self.llm_service.use_kooala:
+                logger.info("Kooala is not enabled in LLM service")
                 return
-
-            logger.info("Starting MCP initialization process...")
-
-            # Get MCP configuration
-            mcp_config = MCPConfig()
-            logger.debug(f"MCP config loaded, default server: {mcp_config.default_server}")
-
-            # Get default server configuration
-            server_config = mcp_config.get_server_config()
-
-            if not server_config:
-                logger.warning("No MCP server configuration found in mcp_servers.json")
-                return
-
-            logger.info(f"Initializing MCP with server config: {server_config.get('type', 'unknown')} at {server_config.get('path', 'unknown')}")
-
-            # Initialize MCP connection
-            await self.llm_service.add_mcp_server(server_config)
-            logger.debug("MCP server added to LLM service")
-
-            # Check MCP status
-            status = self.llm_service.get_mcp_status()
-            logger.debug(f"MCP status after initialization: {status}")
-
-            if status.get("connected"):
-                self.mcp_initialized = True
-                tools = status.get('capabilities', {}).get('tools', [])
-                logger.info(f"MCP initialized successfully with {len(tools)} tools: {tools}")
+                
+            logger.info("Initializing Kooala service...")
+            
+            # Initialize Kooala connection
+            await self.llm_service.initialize_kooala()
+            
+            # Check Kooala status
+            status = self.llm_service.get_kooala_status()
+            logger.debug(f"Kooala status after initialization: {status}")
+            
+            if status.get('connected'):
+                self.kooala_initialized = True
+                tools = status.get('tool_names', [])
+                logger.info(f"Kooala initialized successfully with {len(tools)} tools: {tools}")
             else:
-                logger.warning(f"MCP initialized but not connected. Status: {status}")
-                self.mcp_initialized = False
-
+                logger.warning(f"Kooala initialized but not connected. Status: {status}")
+                self.kooala_initialized = False
+                
         except Exception as e:
-            logger.error(f"Error initializing MCP: {str(e)}", exc_info=True)
-            self.mcp_initialized = False
+            logger.error(f"Error initializing Kooala: {str(e)}", exc_info=True)
+            self.kooala_initialized = False
 
-    async def _ensure_mcp_initialized(self) -> None:
-        """Ensure MCP is initialized before use (lazy initialization).
 
-        This method is thread-safe and will only attempt initialization once.
-        It handles the eventlet environment by using proper async context.
+    async def _ensure_kooala_initialized(self) -> None:
+        """Ensure Kooala is initialized before use.
+        
+        This method is called before operations that might need Kooala.
         """
-        if self.mcp_initialized or not self.llm_service.use_mcp:
+        if self.kooala_initialized or not self.llm_service.use_kooala:
             return
-
-        # Use lock to ensure single initialization attempt
-        async with self.mcp_init_lock:
-            # Double-check after acquiring lock
-            if self.mcp_initialized or self.mcp_init_attempted:
-                return
-
-            self.mcp_init_attempted = True
-            logger.info("Attempting lazy MCP initialization...")
-
-            try:
-                # Try async initialization first
-                await self._initialize_mcp()
-
-                if not self.mcp_initialized:
-                    # If async didn't work, try sync method
-                    logger.info("Async MCP init failed, trying sync method...")
-                    self._sync_initialize_mcp()
-
-            except Exception as e:
-                logger.error(f"Error during lazy MCP initialization: {str(e)}", exc_info=True)
-                self.mcp_initialized = False
+            
+        try:
+            await self._initialize_kooala()
+        except Exception as e:
+            logger.error(f"Error during Kooala initialization: {str(e)}", exc_info=True)
+            self.kooala_initialized = False
 
     def process_audio(
         self,
@@ -338,8 +260,8 @@ class VoiceProcessor:
             # Step 2: LLM Processing with Streaming
             logger.info(f"Starting LLM processing for session {session_id}")
 
-            # Ensure MCP is initialized if enabled (only happens once)
-            await self._ensure_mcp_initialized()
+            # Ensure Kooala is initialized if enabled (only happens once)
+            await self._ensure_kooala_initialized()
 
             # Get conversation history for context
             conversation_history = None
@@ -348,7 +270,7 @@ class VoiceProcessor:
                 conversation_history = self.session_manager.get_conversation_history(session_id)
                 if conversation_history:
                     logger.debug(f"Using conversation history: {len(conversation_history)} turns")
-                # Get session data for MCP context
+                # Get session data for Kooala context
                 session_data = self.session_manager.get_session(session_id)
             
             # Generate response using invoke API (no streaming)
@@ -518,8 +440,8 @@ class VoiceProcessor:
             # Step 1: LLM Processing with Streaming
             logger.info(f"Starting LLM processing for text input from session {session_id}")
             
-            # Ensure MCP is initialized if enabled (only happens once)
-            await self._ensure_mcp_initialized()
+            # Ensure Kooala is initialized if enabled (only happens once)
+            await self._ensure_kooala_initialized()
 
             # Get conversation history for context
             conversation_history = None
@@ -529,7 +451,7 @@ class VoiceProcessor:
                 if conversation_history:
                     logger.info(f"Retrieved {len(conversation_history)} conversation turns for session {session_id}")
                     logger.debug(f"Conversation history: {conversation_history}")
-                # Get session data for MCP context
+                # Get session data for Kooala context
                 session_data = self.session_manager.get_session(session_id)
             
             # Generate response using invoke API (no streaming)
@@ -661,16 +583,23 @@ class VoiceProcessor:
             self.active_sessions.discard(session_id)
             logger.info(f"Cancelled processing for session {session_id}")
     
-    def initialize_mcp_now(self) -> None:
-        """Manually trigger MCP initialization.
+    def initialize_kooala_now(self) -> None:
+        """Manually trigger Kooala initialization.
 
         This method can be called after the Flask app is fully initialized
-        to ensure MCP is ready before first use. It's particularly useful
-        in production environments where you want to pre-warm the MCP connection.
+        to ensure Kooala is ready before first use.
         """
-        if not self.mcp_initialized and self.llm_service.use_mcp and not self.mcp_init_attempted:
-            logger.info("Manual MCP initialization requested")
-            self._sync_initialize_mcp()
+        if not self.kooala_initialized and self.llm_service.use_kooala:
+            logger.info("Manual Kooala initialization requested")
+            # Run async initialization in a thread-safe manner
+            import asyncio
+            try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                loop.run_until_complete(self._initialize_kooala())
+                loop.close()
+            except Exception as e:
+                logger.error(f"Failed to initialize Kooala manually: {str(e)}")
 
     def get_processing_stats(self) -> Dict[str, Any]:
         """Get current processing statistics.
@@ -682,18 +611,18 @@ class VoiceProcessor:
             dict: Statistics including:
                 - active_sessions: Number of sessions being processed
                 - active_session_ids: List of active session IDs
-                - mcp_initialized: Whether MCP is initialized
-                - mcp_status: Current MCP status if available
+                - kooala_initialized: Whether Kooala is initialized
+                - kooala_status: Current Kooala status if available
         """
         stats = {
             'active_sessions': len(self.active_sessions),
             'active_session_ids': list(self.active_sessions),
-            'mcp_initialized': self.mcp_initialized
+            'kooala_initialized': self.kooala_initialized
         }
 
-        # Add MCP status if available
-        if self.mcp_initialized:
-            stats['mcp_status'] = self.llm_service.get_mcp_status()
+        # Add Kooala status if available
+        if self.kooala_initialized:
+            stats['kooala_status'] = self.llm_service.get_kooala_status()
 
         return stats
 
@@ -703,7 +632,7 @@ class VoiceProcessor:
         Should be called on application shutdown to ensure:
         - Active processing sessions are cancelled
         - Resources are released
-        - MCP connections are closed
+        - Kooala connections are closed
 
         Note:
             The voice processor uses background tasks via socketio,
@@ -716,14 +645,14 @@ class VoiceProcessor:
         if active_count > 0:
             logger.info(f"Voice processor cleanup: cancelled {active_count} active sessions")
         
-        # Clean up MCP if initialized
-        if self.mcp_initialized:
-            self._cleanup_mcp_wrapper()
+        # Clean up Kooala if initialized
+        if self.kooala_initialized:
+            self._cleanup_kooala_wrapper()
 
         logger.info("Voice processor cleaned up")
 
-    def _cleanup_mcp_wrapper(self) -> None:
-        """Wrapper to run async MCP cleanup synchronously."""
+    def _cleanup_kooala_wrapper(self) -> None:
+        """Wrapper to run async Kooala cleanup synchronously."""
         import asyncio
         try:
             # Create new event loop for cleanup
@@ -732,9 +661,9 @@ class VoiceProcessor:
 
             # Run the async cleanup
             loop.run_until_complete(self.llm_service.cleanup())
-            logger.info("MCP connections cleaned up")
+            logger.info("Kooala connections cleaned up")
         except Exception as e:
-            logger.error(f"Error during MCP cleanup: {str(e)}")
+            logger.error(f"Error during Kooala cleanup: {str(e)}")
         finally:
             # Clean up the loop
             loop.close()
