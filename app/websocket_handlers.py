@@ -152,12 +152,12 @@ audio_rate_limiter: RateLimiter = RateLimiter(max_requests=1800, time_window=60)
 
 @socketio.on('connect')
 def handle_connect() -> None:
-    """Handle new client WebSocket connection with JWT authentication.
+    """Handle new client WebSocket connection.
     
     This handler is called when a client establishes a WebSocket connection.
     It performs the following tasks:
-    1. Validates the JWT token against the authentication service
-    2. Creates a new session for authenticated clients
+    1. Optionally validates JWT token if provided at connection time (query param or header)
+    2. Creates a session (authorized or unauthorized based on JWT validation)
     3. Checks for session restoration requests
     4. Joins the client to their own room for targeted messaging
     5. Sends configuration and connection acknowledgment
@@ -166,13 +166,15 @@ def handle_connect() -> None:
     - session_id: Unique identifier for the session
     - config: Audio and rate limit configuration
     - server_time: Server timestamp for synchronization
-    - user_info: Authenticated user information
+    - user_info: Authenticated user information (if authorized)
+    - authorized: Boolean indicating if session is authorized
     
-    If authentication fails, the connection is rejected with an error event.
+    If no JWT is provided at connection, the session is created as unauthorized
+    and the client must use the 'authorize' event to authenticate.
     
     Emits:
-        connected: Connection acknowledgment with configuration (on success)
-        error: Authentication error message (on failure)
+        connected: Connection acknowledgment with configuration
+        error: Authentication error message (if JWT validation fails)
     """
     session_id: str = request.sid
     client_ip: str = request.environ.get('REMOTE_ADDR', 'unknown')
@@ -198,54 +200,152 @@ def handle_connect() -> None:
     logger.info(f"Client connecting - ID: {session_id}, IP: {client_ip}, Previous: {previous_session_id}, JWT provided: {bool(jwt_token)}")
     logger.debug(f"User-Agent: {user_agent}")
     
-    # Validate JWT token format first
-    if not is_token_valid_format(jwt_token):
-        logger.warning(f"[{session_id}] Invalid JWT token format")
-        emit('error', {
-            'error': 'Authentication required. Please provide a valid JWT token.',
-            'type': 'authentication_error',
-            'code': 'INVALID_TOKEN_FORMAT'
-        })
-        return
+    # Initialize session variables
+    authorized: bool = False
+    auth_data: Optional[Dict[str, Any]] = None
+    user_info: Dict[str, Any] = {}
     
-    # Validate JWT token against authentication service
-    try:
-        logger.info(f"[{session_id}] Validating JWT token...")
-        is_valid, auth_data = validate_jwt_token(jwt_token)
-        
-        if not is_valid:
-            logger.warning(f"[{session_id}] JWT token validation failed")
+    # If JWT token is provided, validate it
+    if jwt_token:
+        # Validate JWT token format first
+        if not is_token_valid_format(jwt_token):
+            logger.warning(f"[{session_id}] Invalid JWT token format at connection")
+            # Create unauthorized session but note the error
+            session: Dict[str, Any] = session_manager.create_session(session_id, "", None, {})
+            session['authorized'] = False
+            session['auth_error'] = 'Invalid token format'
+            session_manager.update_session(session_id, session)
+            join_room(session_id)
+            
             emit('error', {
-                'error': 'Authentication failed. Invalid or expired token.',
+                'error': 'Invalid JWT token format. Please authenticate with a valid token.',
                 'type': 'authentication_error',
-                'code': 'TOKEN_INVALID'
+                'code': 'INVALID_TOKEN_FORMAT'
+            })
+            
+            # Still send connected event but as unauthorized
+            config: Dict[str, Any] = _get_client_config(session_id)
+            emit('connected', {
+                'session_id': session_id,
+                'status': 'connected',
+                'config': config,
+                'server_time': int(time.time() * 1000),
+                'authorized': False,
+                'message': 'Connected but not authorized. Please authenticate.'
             })
             return
-            
-        # Extract user information
-        user_info = extract_user_info(auth_data) if auth_data else {}
-        logger.info(f"[{session_id}] Authentication successful for user: {user_info.get('user_name', 'unknown')}")
         
-    except Exception as e:
-        logger.error(f"[{session_id}] Authentication service error: {str(e)}")
-        emit('error', {
-            'error': 'Authentication service temporarily unavailable. Please try again later.',
-            'type': 'authentication_error',
-            'code': 'SERVICE_UNAVAILABLE'
-        })
-        return
+        # Validate JWT token against authentication service
+        try:
+            logger.info(f"[{session_id}] Validating JWT token...")
+            is_valid, auth_data_result = validate_jwt_token(jwt_token)
+            
+            if is_valid:
+                authorized = True
+                auth_data = auth_data_result
+                user_info = extract_user_info(auth_data) if auth_data else {}
+                logger.info(f"[{session_id}] Authentication successful for user: {user_info.get('user_name', 'unknown')}")
+            else:
+                logger.warning(f"[{session_id}] JWT token validation failed")
+                # Create unauthorized session
+                session: Dict[str, Any] = session_manager.create_session(session_id, "", None, {})
+                session['authorized'] = False
+                session['auth_error'] = 'Token validation failed'
+                session_manager.update_session(session_id, session)
+                join_room(session_id)
+                
+                emit('error', {
+                    'error': 'Authentication failed. Invalid or expired token.',
+                    'type': 'authentication_error',
+                    'code': 'TOKEN_INVALID'
+                })
+                
+                # Still send connected event but as unauthorized
+                config: Dict[str, Any] = _get_client_config(session_id)
+                emit('connected', {
+                    'session_id': session_id,
+                    'status': 'connected',
+                    'config': config,
+                    'server_time': int(time.time() * 1000),
+                    'authorized': False,
+                    'message': 'Connected but not authorized. Please authenticate.'
+                })
+                return
+                
+        except Exception as e:
+            logger.error(f"[{session_id}] Authentication service error: {str(e)}")
+            # Create unauthorized session on service error
+            session: Dict[str, Any] = session_manager.create_session(session_id, "", None, {})
+            session['authorized'] = False
+            session['auth_error'] = f'Service error: {str(e)}'
+            session_manager.update_session(session_id, session)
+            join_room(session_id)
+            
+            emit('error', {
+                'error': 'Authentication service temporarily unavailable.',
+                'type': 'authentication_error',
+                'code': 'SERVICE_UNAVAILABLE'
+            })
+            
+            # Still send connected event but as unauthorized
+            config: Dict[str, Any] = _get_client_config(session_id)
+            emit('connected', {
+                'session_id': session_id,
+                'status': 'connected',
+                'config': config,
+                'server_time': int(time.time() * 1000),
+                'authorized': False,
+                'message': 'Connected but authentication service unavailable. Please try again.'
+            })
+            return
     
     # Try to restore previous session if provided
     if previous_session_id and session_manager.get_session(previous_session_id):
         logger.info(f"Attempting to restore session {previous_session_id} for new connection {session_id}")
         # Note: In a real implementation, you might want to validate this more thoroughly
     
-    # Create authenticated session and join room for targeted messaging
-    session: Dict[str, Any] = session_manager.create_session(session_id, jwt_token, auth_data, user_info)
+    # Create session (authorized or unauthorized based on JWT validation)
+    if authorized:
+        session: Dict[str, Any] = session_manager.create_session(session_id, jwt_token, auth_data, user_info)
+        session['authorized'] = True
+    else:
+        session: Dict[str, Any] = session_manager.create_session(session_id, "", None, {})
+        session['authorized'] = False
+        logger.info(f"[{session_id}] Created unauthorized session - awaiting authorization")
+    
+    session_manager.update_session(session_id, session)
     join_room(session_id)
     
     # Send connection acknowledgment with client configuration
-    config: Dict[str, Any] = {
+    config: Dict[str, Any] = _get_client_config(session_id)
+    
+    response_data: Dict[str, Any] = {
+        'session_id': session_id,
+        'status': 'connected',
+        'config': config,
+        'server_time': int(time.time() * 1000),
+        'authorized': authorized
+    }
+    
+    if authorized:
+        response_data['user_info'] = user_info
+    else:
+        response_data['message'] = 'Connected but not authorized. Please use the authorize event to authenticate.'
+    
+    emit('connected', response_data)
+    
+    logger.info(f"[{session_id}] Connection established - Authorized: {authorized}")
+
+def _get_client_config(session_id: str) -> Dict[str, Any]:
+    """Get client configuration for connection response.
+    
+    Args:
+        session_id: Session identifier for rate limit calculation
+        
+    Returns:
+        Configuration dictionary with audio settings and rate limits
+    """
+    return {
         'sample_rate': 16000,  # Audio sample rate in Hz (must match OpenAI requirements)
         'chunk_size': 8192,  # Recommended chunk size for streaming
         'audio_format': 'mp3',  # Expected audio format from client
@@ -258,16 +358,94 @@ def handle_connect() -> None:
             }
         }
     }
+
+@socketio.on('authorize')
+def handle_authorize(data: Dict[str, Any]) -> None:
+    """Handle post-connection authorization.
     
-    emit('connected', {
-        'session_id': session_id,
-        'status': 'connected',
-        'config': config,
-        'server_time': int(time.time() * 1000),
-        'user_info': user_info
-    })
+    Allows clients to authenticate after establishing a connection.
+    This is useful for clients that cannot pass JWT during initial connection.
     
-    logger.info(f"[{session_id}] Sent config: {config}")
+    Args:
+        data: Dictionary containing:
+            - token: JWT token for authentication
+    
+    Emits:
+        auth_success: Authentication successful with user info
+        auth_failed: Authentication failed with error details
+    """
+    session_id: str = request.sid
+    jwt_token: str = data.get('token', '') if data else ''
+    
+    logger.info(f"[{session_id}] Authorization request received")
+    
+    # Get current session
+    session = session_manager.get_session(session_id)
+    if not session:
+        logger.error(f"[{session_id}] Session not found for authorization")
+        emit('auth_failed', {
+            'error': 'Session not found',
+            'code': 'SESSION_NOT_FOUND'
+        })
+        return
+    
+    # Check if already authorized
+    if session.get('authorized', False):
+        logger.info(f"[{session_id}] Session already authorized")
+        user_info = session.get('user_info', {})
+        emit('auth_success', {
+            'message': 'Already authorized',
+            'user_info': user_info
+        })
+        return
+    
+    # Validate JWT token format
+    if not is_token_valid_format(jwt_token):
+        logger.warning(f"[{session_id}] Invalid JWT token format in authorize event")
+        emit('auth_failed', {
+            'error': 'Invalid token format',
+            'code': 'INVALID_TOKEN_FORMAT'
+        })
+        return
+    
+    # Validate JWT token against authentication service
+    try:
+        logger.info(f"[{session_id}] Validating JWT token via authorize event...")
+        is_valid, auth_data = validate_jwt_token(jwt_token)
+        
+        if is_valid:
+            # Extract user information
+            user_info = extract_user_info(auth_data) if auth_data else {}
+            logger.info(f"[{session_id}] Authorization successful for user: {user_info.get('user_name', 'unknown')}")
+            
+            # Update session with authorization
+            session['authorized'] = True
+            session['jwt_token'] = jwt_token
+            session['auth_data'] = auth_data
+            session['user_info'] = user_info
+            session['auth_error'] = None
+            session_manager.update_session(session_id, session)
+            
+            # Send success response
+            emit('auth_success', {
+                'message': 'Authentication successful',
+                'user_info': user_info
+            })
+            
+            logger.info(f"[{session_id}] Session authorized successfully via authorize event")
+        else:
+            logger.warning(f"[{session_id}] JWT token validation failed in authorize event")
+            emit('auth_failed', {
+                'error': 'Invalid or expired token',
+                'code': 'TOKEN_INVALID'
+            })
+            
+    except Exception as e:
+        logger.error(f"[{session_id}] Authentication service error during authorize: {str(e)}")
+        emit('auth_failed', {
+            'error': 'Authentication service unavailable',
+            'code': 'SERVICE_UNAVAILABLE'
+        })
 
 @socketio.on('disconnect')
 def handle_disconnect() -> None:
