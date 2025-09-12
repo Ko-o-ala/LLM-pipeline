@@ -34,15 +34,14 @@ The core flow is: `Audio Input → STT → LLM (with Kooala tools) → TTS → A
 - Responses stream back as audio chunks
 - **Barge-in Support**: User can interrupt assistant speech by starting to speak, which immediately stops TTS streaming
 
-### Client Implementations
-1. **Web Client** (`static/js/voice_client_streaming.js`): Full-featured web UI with settings panel and authentication
-2. **Embedded Client** (`client/` directory):
-   - Automatic voice activity detection (VAD)
-   - 3-second silence detection for automatic recording stop
-   - No UI elements, console logging only
-   - Special handling for 'sound' disconnect reason with custom hook support
-   - Alert sound playback on sound-based disconnect
-   - JWT token-based authentication
+### Client Implementation
+**Web Client** (`static/js/voice_client_streaming.js`): Full-featured web UI with settings panel and authentication
+- Real-time WebSocket communication with automatic reconnection
+- Push-to-talk and voice activation recording modes  
+- Audio visualization and buffering management
+- Barge-in support (interrupt assistant by speaking)
+- JWT token-based authentication for Kooala integration
+- Settings panel for voice, language, and audio configuration
 
 ## Development Commands
 
@@ -52,7 +51,7 @@ The core flow is: `Audio Input → STT → LLM (with Kooala tools) → TTS → A
 uv init
 
 # Install dependencies
-uv install -r requirements.txt
+uv sync
 
 # Copy environment configuration
 cp .env.example .env
@@ -94,12 +93,13 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 - Sample rate: 16000 Hz (required by OpenAI)
 - Audio format: WebM from client, converted internally  
 - Silence detection: 1.5 seconds of silence triggers processing (configurable via SILENCE_DURATION)
-- Audio chunk size: 8192 bytes
+- Audio chunk size: 4096 bytes (configurable via AUDIO_CHUNK_SIZE)
 
 ## WebSocket Events
 
 ### Client → Server
-- `connect`: Establish connection (requires JWT token in auth parameter, "?jwt=...")
+- `connect`: Establish connection (requires JWT token in query params or separate auth event after)
+- `authorize`: Authenticate with JWT token after connection
 - `disconnect`: Clean up on disconnection
 - `audio_stream`: Stream audio chunks (includes `isFirstChunk` flag for barge-in detection)
 - `stop_recording`: Force process remaining audio
@@ -110,6 +110,8 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 
 ### Server → Client
 - `connected`: Connection acknowledgment with config and user data
+- `auth_success`: JWT authentication successful
+- `auth_failed`: JWT authentication failed
 - `transcription`: STT result
 - `assistant_response`: LLM text response
 - `audio_response`: TTS audio chunks (MP3 format)
@@ -121,6 +123,7 @@ Key variables in `.env` (see `.env.example` for complete configuration):
 - `session_restored`: Session restoration status
 - `recording_stopped`: Recording stop acknowledgment with stats
 - `server_disconnect`: Server-initiated disconnect with reason
+- `ping_flush`: Connection flush ping (internal)
 
 ## Session Management
 - Sessions are identified by Socket.IO session ID with JWT authentication
@@ -153,11 +156,14 @@ The application integrates with the Kooala sleep/health platform to provide pers
 
 ### Tool Functions Available to LLM
 The LLM has access to various Kooala API functions through AWS Bedrock's tool use capability:
-- `get_sleep_quality`: Analyze sleep patterns and quality
-- `get_sleep_goals`: Retrieve user's sleep goals
-- `get_optimal_wakeup`: Calculate optimal wake times
-- `get_sleep_stats`: Get detailed sleep statistics
-- `set_alarm`: Configure smart alarms
+- `get_user_profile`: Get user profile and survey data
+- `get_user_survey`: Get user survey results and preferences
+- `get_daily_sleep_data`: Get sleep data for a specific date
+- `get_monthly_sleep_data`: Get monthly average sleep data and trends
+- `get_sound_recommendations`: Get personalized sound recommendations
+- `get_hardware_settings`: Get LED color settings for Kooala device
+- `update_hardware_settings`: Update LED colors and lighting control
+- `disconnect_for_sleep`: Disconnect device for sleep mode
 
 ### Configuration
 Enable Kooala integration by setting:

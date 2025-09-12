@@ -165,12 +165,3 @@ templates/.webassets-cache/
 
 # claude
 .claude/
-
-# client-side repo
-client/
-
-# Ignore all .md files
-*.md
-
-# But keep README.md
-!README.md

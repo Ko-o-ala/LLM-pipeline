@@ -8,17 +8,20 @@ A real-time voice assistant that enables natural voice conversations through you
 - **WebSocket Communication**: Low-latency bidirectional streaming
 - **Advanced AI Integration**:
   - OpenAI Whisper for speech-to-text
-  - AWS Bedrock Claude for intelligent responses
+  - AWS Bedrock Claude for intelligent responses with tool integration
   - OpenAI TTS for natural-sounding speech
+- **Kooala Platform Integration**: JWT-based authentication and sleep/health data access
+- **Barge-in Support**: User can interrupt assistant speech by speaking
 - **Session Management**: Maintains conversation context
 - **Rate Limiting**: Prevents abuse while ensuring smooth operation
 - **Production Ready**: Includes health checks, logging, and error handling
 
 ## Prerequisites
 
-- Python 3.11 or higher
+- Python 3.12 or higher
 - OpenAI API key (for Whisper STT and TTS)
 - AWS credentials with Bedrock access (for Claude LLM)
+- JWT token from Kooala platform (for authentication, optional)
 - Redis (optional, for session persistence)
 - Modern web browser with WebRTC support
 
@@ -30,22 +33,22 @@ git clone <repository-url>
 cd llm_pipeline
 ```
 
-### 2. Set Up Virtual Environment
+### 2. Install uv (Fast Python Package Manager)
 ```bash
-# Create virtual environment
-python -m venv .venv
+# On macOS/Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# Activate virtual environment
-# On Linux/macOS:
-source .venv/bin/activate
+# On Windows
+powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
 
-# On Windows:
-.venv\Scripts\activate
+# Or via pip
+pip install uv
 ```
 
 ### 3. Install Dependencies
 ```bash
-pip install -r requirements.txt
+# uv automatically creates virtual environment and installs dependencies
+uv sync
 ```
 
 ### 4. Configure Environment
@@ -58,19 +61,25 @@ cp .env.example .env
 # - AWS_ACCESS_KEY_ID=your-aws-access-key
 # - AWS_SECRET_ACCESS_KEY=your-aws-secret-key
 # - AWS_REGION=us-east-1 (or your preferred region)
+
+# Or contact tasoo for pre-configured environment file
 ```
 
 ### 5. Run the Application
 ```bash
 # Development mode
-python run.py
+uv run run.py
+
+# Production mode (using Gunicorn)
+uv run gunicorn --worker-class gthread --threads 10 --workers 1 --timeout 120 -b 0.0.0.0:5000 "app:create_app()"
 
 # The application will start on http://localhost:5000
 ```
 
 ## Usage
 
-1. Open your web browser and navigate to `http://localhost:5000`
+1. Connect your application to a url served over HTTPS (e.g., via ngrok, cloudflare tunnel, etc)
+   2. It needs to be served over HTTPS for microphone access
 2. Allow microphone access when prompted
 3. Click "Start Recording" and speak your message
 4. The assistant will process your speech and respond with voice
@@ -80,24 +89,36 @@ python run.py
 
 ```
 llm_pipeline/
-├── app/                      # Application code
-│   ├── __init__.py           # Flask app factory
-│   ├── audio_buffer.py       # Audio chunk management
-│   ├── config.py             # Configuration classes
-│   ├── llm_service.py        # AWS Bedrock Claude integration
-│   ├── main.py               # HTTP routes
-│   ├── session_manager.py    # User session handling
-│   ├── speech_service.py     # OpenAI STT/TTS
-│   ├── voice_processor.py    # Voice pipeline orchestration
-│   └── websocket_handlers.py # WebSocket event handlers
-├── static/                   # Frontend assets
-│   ├── css/                  # Stylesheets
-│   └── js/                   # JavaScript (voice_client.js)
-├── templates/                # HTML templates
-├── tests/                    # Test suite
-├── .env.example              # Environment template
-├── requirements.txt          # Python dependencies
-└── run.py                    # Application entry point
+├── app/                          # Application code
+│   ├── __init__.py               # Flask app factory & logging setup
+│   ├── audio_buffer.py           # Audio chunk management & silence detection
+│   ├── auth.py                   # JWT token validation for Kooala platform
+│   ├── config.py                 # Configuration management (env vars, settings)
+│   ├── kooala_service.py         # Kooala API integration (auth, health data)
+│   ├── llm_service.py            # AWS Bedrock Claude integration with tools
+│   ├── main.py                   # HTTP routes (health checks, status)
+│   ├── session_manager.py        # User session & conversation tracking
+│   ├── speech_service.py         # OpenAI STT/TTS integration
+│   ├── voice_processor.py        # Voice pipeline orchestration (STT→LLM→TTS)
+│   └── websocket_handlers.py     # WebSocket event handlers & rate limiting
+├── static/                       # Frontend assets
+│   ├── css/
+│   │   └── style.css             # Web interface styling
+│   └── js/
+│       ├── audio_buffer_manager.js   # Client-side audio buffering
+│       ├── socket.io.js              # Socket.IO client library
+│       └── voice_client_streaming.js # Main WebSocket client & UI
+├── templates/
+│   └── index.html                # Web interface HTML
+├── tests/                        # Test suite
+│   ├── conftest.py              # Test configuration & fixtures
+│   ├── integration/             # Integration tests
+│   └── unit/                    # Unit tests
+├── .env.example                  # Environment variables template
+├── pyproject.toml               # uv project configuration
+├── requirements.txt             # Python dependencies
+├── uv.lock                      # Dependency lock file
+└── run.py                       # Development server entry point
 ```
 
 ## Configuration
@@ -120,6 +141,8 @@ llm_pipeline/
 | `REDIS_ENABLED` | Enable Redis for sessions | No | `false` |
 | `REDIS_URL` | Redis connection URL | No | `redis://localhost:6379` |
 | `FLASK_ENV` | Environment (development/production) | No | `development` |
+| `KOOALA_ENABLED` | Enable Kooala API integration | No | `false` |
+| `KOOALA_API_URL` | Kooala API base URL | No | `https://kooala.tassoo.uk` |
 | `CORS_ORIGINS` | Allowed CORS origins | No | `*` |
 | `SESSION_TIMEOUT` | Session expiry in seconds | No | `3600` |
 | `MAX_CONVERSATION_LENGTH` | Max conversation history | No | `20` |
@@ -132,43 +155,62 @@ llm_pipeline/
 - **Audio Chunk Size**: 4,096 bytes (configurable via `AUDIO_CHUNK_SIZE`)
 - **Rate Limiting**: 1,800 audio submissions per minute per session
 
-## Development
+## Kooala Platform Integration
 
-### Running Tests
-```bash
-# Install test dependencies (if requirements-dev.txt exists)
-pip install -r requirements-dev.txt
+This application integrates with the Kooala sleep/health platform to provide personalized voice assistance for sleep and wellness management.
 
-# Run all tests
-pytest
+### Key Features
 
-# Run with coverage
-pytest --cov=app --cov-report=html
+- **JWT Authentication**: Secure user authentication via Kooala platform tokens
+- **Personalized Responses**: Access to user's sleep data, goals, and preferences
+- **Sleep Analytics**: AI can analyze sleep patterns and provide insights
+- **Smart Alarms**: Configure and manage sleep-optimized wake times
+- **Health Tracking**: Integration with comprehensive sleep/health metrics
 
-# Run specific test categories
-pytest tests/unit/
-pytest tests/integration/
-pytest tests/performance/ -m performance
-```
+### Available AI Tools
 
-### Code Quality
-```bash
-# Security checks
-bandit -r app
-safety check
+The Claude LLM has access to these Kooala API functions:
 
-# Pre-commit hooks (if configuration file exists)
-pre-commit run --all-files
-```
+- `get_user_profile`: Get user profile and survey data
+- `get_user_survey`: Get user survey results and preferences
+- `get_daily_sleep_data`: Get sleep data for a specific date
+- `get_monthly_sleep_data`: Get monthly average sleep data and trends
+- `get_sound_recommendations`: Get personalized sound recommendations
+- `get_hardware_settings`: Get LED color settings for Kooala device
+- `update_hardware_settings`: Update LED colors and lighting control
+- `disconnect_for_sleep`: Disconnect device for sleep mode
+
+### Setup for Kooala Integration
+
+1. **Enable Integration**
+   ```bash
+   # In your .env file
+   KOOALA_ENABLED=true
+   KOOALA_API_URL=https://kooala.tassoo.uk
+   ```
+
+2. **Authentication**
+   - Obtain JWT token from Kooala platform
+   - Client connects with token in auth parameter: `?jwt=your-token-here`
+   - Server validates token against Kooala authentication endpoint
+
+3. **Usage**
+   - Users can ask about their sleep patterns, goals, and receive personalized advice
+   - AI assistant has context about user's sleep history and preferences
+   - Conversations can include setting alarms and reviewing sleep analytics
 
 ### Production Deployment
 
-For production, use Gunicorn with eventlet:
+For production, use Gunicorn with gthread worker class:
 ```bash
-gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
+# Production deployment
+uv run gunicorn --worker-class gthread --threads 10 --workers 1 --timeout 120 -b 0.0.0.0:5000 "app:create_app()"
 ```
 
-**Note**: Only one worker (`-w 1`) is recommended due to WebSocket handling.
+**Note**: 
+- Use `gthread` worker class for better performance with this application and dropped eventlet due to stability issues.
+- Only one worker (`--workers 1`) is recommended due to WebSocket handling 
+- Threading is used instead of eventlet for improved stability
 
 ## API Endpoints
 
@@ -181,6 +223,7 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 
 #### Client → Server
 - `connect`: Establish connection
+- `authorize`: Authenticate with JWT token after connection
 - `disconnect`: Clean up on disconnection
 - `audio_stream`: Stream audio chunks (includes `isFirstChunk` flag for barge-in detection)
 - `stop_recording`: Force process remaining audio
@@ -188,11 +231,11 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 - `get_conversation_history`: Retrieve chat history
 - `clear_conversation`: Clear chat history
 - `restore_session`: Restore previous session
-- `interrupt_assistant`: Interrupt TTS streaming for user barge-in
-- `test_binary`: Test binary data transmission (debug)
 
 #### Server → Client
-- `connected`: Connection acknowledgment with config
+- `connected`: Connection acknowledgment with config and user data
+- `auth_success`: JWT authentication successful
+- `auth_failed`: JWT authentication failed
 - `transcription`: STT result
 - `assistant_response`: LLM text response
 - `audio_response`: TTS audio chunks (MP3 format)
@@ -203,8 +246,7 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:5000 "app:create_app()"
 - `conversation_cleared`: Confirmation of cleared history
 - `session_restored`: Session restoration status
 - `recording_stopped`: Recording stop acknowledgment with stats
-- `assistant_interrupted`: Confirmation of assistant interruption (barge-in)
-- `test_response`: Binary test responses (debug)
+- `server_disconnect`: Server-initiated disconnect with reason
 - `ping_flush`: Connection flush ping (internal)
 
 ## Troubleshooting
@@ -240,7 +282,7 @@ Logs are written to:
 ## Security Considerations
 
 - API keys should never be committed to version control
-- Use environment variables for sensitive configuration
+- Use environment variables (.env) for sensitive configuration
 - Enable CORS restrictions in production
 - Implement proper authentication for production use
 - Regular dependency updates recommended
