@@ -244,7 +244,10 @@ class LLMService:
             disconnect_tool = {
                 "toolSpec": {
                     "name": "disconnect_for_sleep",
-                    "description": "Disconnect the session when the user indicates they want to sleep or go to bed. Use this when the user says things like '나 졸려', '나 이제 잘래', '잘게', 'I'm sleepy', 'I want to sleep', 'good night', etc.",
+                    "description": "Disconnect the session and send the signal to activate client-side sleep sound playlist."
+                                   "Use it when the user indicates they want to sleep or go to bed."
+                                   "Also, use it when the user asks you to turn the music/sleep sound on."
+                                   "For example: '나 졸려', '나 이제 잘래', '잘게', 'I'm sleepy', 'I want to sleep', 'good night', '나 잘래 음악 틀어줘', '이제 음악 틀어줘', etc.",
                     "inputSchema": {
                         "json": {
                             "type": "object",
